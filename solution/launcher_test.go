@@ -435,6 +435,11 @@ func TestLauncherTools(t *testing.T) {
 		t.Run(strings.Join(tools, "+"), func(t *testing.T) {
 			for _, tool := range tools {
 				if _, err := exec.LookPath(tool); err != nil {
+					// A skip does not show in CI's output, so on Linux CI,
+					// where every case must run, a missing tool fails.
+					if runtime.GOOS == "linux" && os.Getenv("CI") != "" {
+						t.Fatalf("%s is not installed on this CI runner, which must run every case", tool)
+					}
 					t.Skipf("%s is not installed here; CI runs this case on Linux", tool)
 				}
 			}
