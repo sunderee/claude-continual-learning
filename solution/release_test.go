@@ -572,6 +572,9 @@ func TestCIRunners(t *testing.T) {
 		got := map[string]int{}
 		for line := range strings.Lines(string(data)) {
 			line = strings.TrimRight(line, "\n")
+			if strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
 			if strings.Contains(line, "runs-on:") || strings.Contains(line, "MACOS_RUNNER") {
 				got[line]++
 			}
