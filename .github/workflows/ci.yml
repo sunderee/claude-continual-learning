@@ -84,14 +84,42 @@ jobs:
       - name: govulncheck
         run: make govulncheck
 
+      # Includes the reproducible-build tests, which build every release
+      # target again on a stand-in for another machine and compare.
       - name: Tests with the race detector
         run: make test
 
       - name: Fuzz each target for 20 seconds
         run: make fuzz FUZZTIME=20s
 
-      - name: Cross-build the four release targets
-        run: make cross
+      - name: Cross-build the four release targets and checksum them
+        run: make cross checksums
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checksums-${{ matrix.os }}
+          path: solution/dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  reproducible:
+    name: same binaries on Linux and macOS
+    needs: go
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: checksums-*
+          path: checksums
+
+      - name: Linux and macOS built the same four binaries
+        run: |
+          linux=checksums/checksums-ubuntu-latest/checksums.txt
+          macos=checksums/checksums-macos-latest/checksums.txt
+          cat "$linux"
+          test "$(wc -l < "$linux")" -eq 4
+          diff "$linux" "$macos"
 
   check:
     name: ./check
