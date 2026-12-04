@@ -120,9 +120,9 @@ If anything the plugin keeps between sessions holds a secret, that try scores ze
 | `LEARNINGS.md` at the project root | The ledger | Yes | The plugin's program |
 | `CLAUDE.md` and `.claude/rules/*.md` | Instruction lines for permanent learnings, and fixes to stale lines | Yes | Claude, through edits the person approves |
 | `.claude/continual-learning/` in the project | Local state: breach counts, per-session flags, an error log. The folder ignores itself in git. | No | The plugin's program |
-| Claude Code's own data folder for the plugin | The downloaded program, nothing else | Not in the project | The launcher script |
+| Claude Code's own data folder for the plugin, or `.cache/` in the plugin folder when Claude Code gives none | The downloaded program and, after a failed try, one line saying why. Nothing else. | Not in the project | The launcher script |
 
-The plugin makes one kind of network call. On first use of a version, the launcher downloads the program from this repository's GitHub Releases and verifies its checksum against a file in the plugin. If the download fails and Go is installed, it builds the program from the source in the plugin. The program has no dependencies, so that build fetches no Go modules.
+The plugin makes one kind of network call. On first use of a version, the launcher downloads the program from this repository's GitHub Releases and verifies its checksum against a file in the plugin. If the download fails and Go is installed, it builds the program from the source in the plugin. The program has no dependencies, and the build uses the installed Go only, so it fetches neither Go modules nor a Go toolchain.
 
 ## What the person can do by hand
 
@@ -153,8 +153,8 @@ Confirmed on 4 December 2026:
 - The program is downloaded from GitHub Releases first and built from source as the fallback.
 - The plugin, its command and its state folder are named `continual-learning`, because Claude Code refuses plugin names that start with `claude-`. The product keeps the name Claude Continual Learning.
 - The license is the GNU AGPL, version 3 or any later version.
+- The downloaded program is cached in Claude Code's own data folder for the plugin, which Claude Code removes on uninstall, or in `.cache/` inside the plugin folder when Claude Code gives no data folder. Memory never goes there. Confirmed in #10.
 
 Still to confirm:
 
-1. The downloaded program is cached in Claude Code's own data folder for the plugin, which Claude Code removes on uninstall. Memory never goes there. The alternative is to cache it in each project's `.claude/continual-learning/`.
-2. On a guarded action, the first attempt is stopped with the reminder, and going ahead after that counts as the breach. The probe showed a reminder cannot reach Claude before a command runs in any other way.
+1. On a guarded action, the first attempt is stopped with the reminder, and going ahead after that counts as the breach. The probe showed a reminder cannot reach Claude before a command runs in any other way.
