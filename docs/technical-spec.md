@@ -15,8 +15,8 @@ Checked on Claude Code 2.1.336, macOS. "Probe" means one or two headless session
 | A `.claude/rules/*.md` file with `paths:` and a nested `CLAUDE.md` load only when a matching file is read. `InstructionsLoaded` reports which file loaded and why. | Probe |
 | A `Stop` hook can make Claude continue once; the second `Stop` carries `stop_hook_active: true`. | Probe |
 | A prompt-type hook runs from a plugin, but a "no" ends the whole turn. We do not use them. | Probe |
-| Tools from a plugin's MCP server are loaded lazily. Claude did not call ours from its description alone (0 of 2). With one instruction at session start it did (2 of 2). | Probe |
-| A `PreToolUse` hook that returns `allow` for our own tool removes the permission prompt. | Probe |
+| Tools from a plugin's MCP server are loaded lazily unless the server is marked `"alwaysLoad": true` in `.mcp.json`. Without the flag, Claude did not call ours from its description alone (0 of 2), and when told to call it, it ran a tool search first (2 of 2). With the flag, the session waits for the server, at most the 5-second connect timeout, and Claude called the tool without a search (5 of 5). The per-tool `_meta` key `anthropic/alwaysLoad` did not make the session wait (a search first in 1 of 2). | Probe, docs |
+| A `PreToolUse` hook that returns `allow` for our own tool removes the permission prompt. In a headless session with no tools allowed, the call runs with the hook and is denied without it. | Probe, e2e test |
 | Installing from a marketplace copies only the plugin folder and runs no build step. `--plugin-dir` loads the folder in place. | Docs |
 | `bin/` in a plugin is on the PATH of Claude's shell tool, not of hook commands. Hooks get `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA`. | Docs, probe |
 | The transcript file format is internal and changes between versions. We never read it. | Docs |
@@ -25,6 +25,8 @@ Checked on Claude Code 2.1.336, macOS. "Probe" means one or two headless session
 | A plugin hook can be a `command` with `args` and no shell. `${CLAUDE_PLUGIN_ROOT}` is filled in, and a plugin path with a space in it works. | Probe |
 | The payloads differ from the docs' examples in places. `SessionStart` at startup carries neither `model` nor `permission_mode`. A rule with `paths: src/**` is reported with `globs: ["src"]`. A call to a plugin's tool carries `mcp_server: {"name": "plugin:continual-learning:learnings", "source": "plugin"}`, and its `tool_response` is a list of content blocks. In headless mode `--resume` keeps the session id, and `/compact` works and fires `SessionStart` with `source: compact`. | Recorded payloads |
 | On macOS, Go 1.27.4's `os.Root.OpenFile` with `O_CREATE` sometimes fails with "no such file or directory" while another process creates the same file (277 of 6,000 concurrent opens). `os.OpenFile` on the full path never failed. A second try opens the file. | Probe |
+| Claude Code 2.1.336 first asks the tool server for `server/discover`, from MCP 2026-07-28. On "method not found" it falls back to `initialize` with protocol version 2025-11-25. A tool call's `params` carry `_meta` with `claudecode/toolUseId` and a `progressToken`. | Recorded |
+| Claude Code sets `CLAUDE_PROJECT_DIR` for the tool server, so its errors reach the project's `errors.log`. | Docs, e2e test |
 
 ## Architecture
 
@@ -80,7 +82,7 @@ docs/            these documents
 
 The program uses the Go standard library and nothing else. `go.mod` has no `require` lines, and a test fails the build if one appears.
 
-The tool server is written by hand in `internal/tools`. It speaks JSON-RPC 2.0 as newline-delimited JSON over stdin and stdout and answers five methods: `initialize`, `notifications/initialized`, `ping`, `tools/list` and `tools/call`. The probe's version of this needed about 70 lines.
+The tool server is written by hand in `internal/tools`. It speaks JSON-RPC 2.0 as newline-delimited JSON over stdin and stdout and answers five methods: `initialize`, `notifications/initialized`, `ping`, `tools/list` and `tools/call`. It answers `server/discover`, which Claude Code tries first, with "method not found", and Claude Code then uses `initialize`. The probe's version of this needed about 70 lines.
 
 The official MCP Go SDK was considered and rejected on 4 December 2026. Version 1.9.0 brought eight further modules into the build (`google/jsonschema-go`, `segmentio/asm`, `segmentio/encoding`, `yosida95/uritemplate`, and `golang.org/x/oauth2`, `sync`, `sys`, `time`) and raised the binary from about 3 MB to about 7.4 MB.
 
@@ -194,7 +196,13 @@ The program reads at most 4 MiB of an event. It refuses an event that is longer,
 
 There is no tool that lifts a block.
 
-The session-start brief names these tools, because their descriptions are not in Claude's context until it looks them up.
+The server is marked `alwaysLoad` in the plugin's `.mcp.json`, so the five descriptions are in Claude's context from the start of each session and Claude calls a tool without looking it up. The session waits for the server at startup, for at most the 5-second connect timeout. The program starts in milliseconds; a launcher that downloads the program on first use has to fit in that time, or the tools load late. The session-start brief still names the tools and says when to use them.
+
+The input schemas and descriptions are in `internal/tools/catalog.go`. No schema allows a property it does not list. `recall` and `audit` are marked read-only. Every tool is marked as neither destructive nor reaching outside the project, because both hints default to true in MCP: an ended learning stays in the ledger, and the ledger is in git.
+
+The `PreToolUse` hook allows a call of one of the five tools by its exact full name, such as `mcp__plugin_continual-learning_learnings__remember`. A tool with the same short name from another server or plugin gets no answer, so Claude Code asks as usual.
+
+The server reads one message per line, up to 4 MiB; a longer line is read to its end, held to 4 MiB, and answered with an error. A message it cannot carry out gets the JSON-RPC error for it and one line in `errors.log`, since it may mean Claude Code has changed. Two kinds of message get no answer: notifications, and responses, since the server sends no requests. `server/discover` is answered "method not found" without a log line, because Claude Code expects that answer. Arguments that are not a JSON object, or are over 64 KiB, come back as an error result instead, which Claude reads and can correct. A tool that panics returns an internal error and logs the stack.
 
 ## Commands for the person
 
@@ -284,7 +292,7 @@ Tests are written before the code they cover. Every issue names its positive, ne
 | Fuzz | Parsers and matchers survive hostile input | Native Go fuzzing for the ledger parser (round trip, no panic), the secret check (a planted secret is always rejected), the shell splitter, the glob matcher and the event decoder |
 | Contract | The program speaks Claude Code's hook protocol | Real hook payloads, recorded with `make record-payloads`, replayed against the built binary as a subprocess; golden outputs |
 | Git integration | End conditions and provenance | Real repositories created in temporary folders |
-| Tool server | The MCP protocol handling and each tool | Requests written to the server over in-process pipes, plus one run of the built binary over real stdio |
+| Tool server | The MCP protocol handling and each tool | Requests written to the server over in-process pipes, the requests Claude Code sent in a real session replayed, and one run of the built binary over real stdio |
 | Launcher | Download, checksum, fallback | The script run under `dash` and `bash` against a local HTTP server; wrong checksum, missing tool and offline cases |
 | Adversarial | Secrets, guard evasion, tampering, hostile ledger | Corpora kept as test data: secret formats and disguises, command variants, attempts to edit the ledger through other tools, oversized and malformed ledgers, concurrent writers |
 | End to end | The scenarios in the product spec | A Go test driver that runs real `claude -p` sessions the way `try-plugin` does, several sessions per scenario in one temporary project, each scenario repeated; asserts on the ledger, on the denials Claude Code reports and on the answer |
