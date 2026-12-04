@@ -97,13 +97,15 @@ govulncheck:
 	$(GOVULNCHECK) ./...
 
 # Runs every Fuzz function in every package for FUZZTIME each. Go fuzzes one
-# target per go test call, hence the loop.
+# target per go test call, hence the loop. Go spends up to a minute shrinking
+# each new input that adds coverage; capped at a second, a 20-second run
+# tries about 25 times as many inputs.
 fuzz:
 	@set -e; \
 	for pkg in $$($(GO) list ./...); do \
 		for target in $$($(GO) test -list '^Fuzz' "$$pkg" | grep '^Fuzz' || true); do \
 			echo "fuzz $$pkg $$target for $(FUZZTIME)"; \
-			$(GO) test -run '^$$' -fuzz "^$$target\$$" -fuzztime $(FUZZTIME) "$$pkg"; \
+			$(GO) test -run '^$$' -fuzz "^$$target\$$" -fuzztime $(FUZZTIME) -fuzzminimizetime 1s "$$pkg"; \
 		done; \
 	done
 
