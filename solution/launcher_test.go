@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -220,6 +221,19 @@ func (w *world) requested() []string {
 
 func (w *world) requestCount() int { return len(w.requested()) }
 
+// command returns the launcher as Claude Code runs it, with the shell,
+// args and stdin. It runs in the plugin folder, so anything a bad VERSION
+// made the shell run would leave its mark there.
+func (w *world) command(stdin string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(w.t.Context(), w.shell, append([]string{filepath.Join(w.root, "bin", "continual-learning")}, args...)...)
+	cmd.Dir = w.root
+	for k, v := range w.env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	cmd.Stdin = strings.NewReader(stdin)
+	return cmd
+}
+
 // launched is how one run of the launcher ended.
 type launched struct {
 	stdout, stderr string
@@ -227,17 +241,10 @@ type launched struct {
 	elapsed        time.Duration
 }
 
-// run runs the launcher with the shell, as Claude Code runs it, with args
-// and stdin. It runs in the plugin folder, so anything a bad VERSION made
-// the shell run would leave its mark there.
+// run runs the launcher to the end.
 func (w *world) run(stdin string, args ...string) launched {
 	w.t.Helper()
-	cmd := exec.CommandContext(w.t.Context(), w.shell, append([]string{filepath.Join(w.root, "bin", "continual-learning")}, args...)...)
-	cmd.Dir = w.root
-	for k, v := range w.env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
-	cmd.Stdin = strings.NewReader(stdin)
+	cmd := w.command(stdin, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	start := time.Now()
@@ -642,6 +649,7 @@ func TestLauncherNeedsAChecksum(t *testing.T) {
 			"no line for this platform":   strings.Repeat("0", 64) + "  continual-learning_plan9_mips\n",
 			"a line that is not a hash":   "not-a-hash  " + hostAsset + "\n",
 			"the hash in capital letters": strings.ToUpper(sha256Hex(fakeProgram)) + "  " + hostAsset + "\n",
+			"the hash one digit short":    sha256Hex(fakeProgram)[1:] + "  " + hostAsset + "\n",
 		} {
 			w := newWorld(t, shell, "curl", "shasum")
 			if sums == "" {
@@ -672,16 +680,66 @@ func TestLauncherWaitsAfterAFailure(t *testing.T) {
 		if n := w.requestCount(); n != 1 {
 			t.Errorf("%d requests, want 1: the second call should not have tried", n)
 		}
-
-		// Ten minutes later it tries again, and this time it works.
-		old := time.Now().Add(-11 * time.Minute)
-		if err := os.Chtimes(filepath.Join(w.cacheDir(), "failed"), old, old); err != nil {
-			t.Fatal(err)
+		age := func(d time.Duration) {
+			t.Helper()
+			then := time.Now().Add(-d)
+			if err := os.Chtimes(filepath.Join(w.cacheDir(), "failed"), then, then); err != nil {
+				t.Fatal(err)
+			}
 		}
+		age(9 * time.Minute)
+		w.wantInactive(w.run("", "hook"))
+		if n := w.requestCount(); n != 1 {
+			t.Errorf("%d requests, want 1: nine minutes is too soon to try again", n)
+		}
+
+		// After ten minutes it tries again, and this time it works.
+		age(11 * time.Minute)
 		w.setServe(w.release(fakeProgram))
 		w.wantRan(w.run("", "hook"), "", "hook")
 		if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
 			t.Errorf("the cache holds %q, want only the binary", got)
+		}
+	})
+}
+
+// TestLauncherCleansUpWhenStopped: a launcher stopped in the middle of a
+// download, as Ctrl-C stops a session, leaves no partial file behind.
+func TestLauncherCleansUpWhenStopped(t *testing.T) {
+	t.Parallel()
+	eachShell(t, func(t *testing.T, shell string) {
+		w := newWorld(t, shell, "curl", "shasum")
+		started := make(chan struct{})
+		var once sync.Once
+		w.setServe(func(rw http.ResponseWriter, r *http.Request) {
+			rw.Header().Set("Content-Length", fmt.Sprint(len(fakeProgram)))
+			_, _ = rw.Write([]byte(fakeProgram[:10]))
+			rw.(http.Flusher).Flush()
+			once.Do(func() { close(started) })
+			<-r.Context().Done()
+		})
+		cmd := w.command("", "hook")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-started:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the launcher did not start a download")
+		}
+		// Wait for the partial file, so the stop comes mid-download.
+		for deadline := time.Now().Add(10 * time.Second); len(w.cached()) == 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("no partial file appeared")
+			}
+		}
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+		_ = cmd.Wait()
+		if got := w.cached(); len(got) != 0 {
+			t.Errorf("the cache holds %q after the launcher was stopped", got)
 		}
 	})
 }
