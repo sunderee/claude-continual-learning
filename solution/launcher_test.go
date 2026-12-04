@@ -1,0 +1,789 @@
+package solution_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sunderee/claude-continual-learning/solution"
+)
+
+// launcherScript is the plugin's launcher, relative to this folder.
+const launcherScript = "bin/continual-learning"
+
+// testVersion is the version in the plugin folders the tests make.
+const testVersion = "1.2.3"
+
+// readmeURL is where every message of the launcher points.
+const readmeURL = "https://github.com/sunderee/claude-continual-learning#readme"
+
+// fakeProgram stands in for a release binary. It prints its arguments, then
+// copies stdin, and exits 3 when its first argument is exit3.
+const fakeProgram = `#!/bin/sh
+printf 'fake'
+printf ' [%s]' "$@"
+printf '\n'
+cat
+[ "${1-}" = exit3 ] && exit 3
+exit 0
+`
+
+// hostAsset is the release file for the platform the tests run on.
+var hostAsset = "continual-learning_" + runtime.GOOS + "_" + runtime.GOARCH
+
+// baseTools are the commands the launcher may use on every path.
+var baseTools = []string{"uname", "mkdir", "mv", "rm", "chmod", "cat", "find"}
+
+func sha256Hex(data string) string {
+	sum := sha256.Sum256([]byte(data))
+	return hex.EncodeToString(sum[:])
+}
+
+// shells returns the shells the launcher must run under. Both must be
+// installed: dash is the strictest POSIX shell at hand, and bash the most
+// common /bin/sh.
+func shells(t *testing.T) []string {
+	t.Helper()
+	var paths []string
+	for _, name := range []string{"dash", "bash"} {
+		p, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatalf("%s is not installed; the launcher tests need it", name)
+		}
+		paths = append(paths, p)
+	}
+	return paths
+}
+
+// world is a plugin folder, a release server and a PATH for one launcher
+// test.
+type world struct {
+	t      *testing.T
+	shell  string
+	root   string // the plugin folder
+	data   string // CLAUDE_PLUGIN_DATA
+	tools  string // the only folder on PATH
+	server *httptest.Server
+	env    map[string]string
+
+	mu       sync.Mutex
+	requests []string                                     // paths asked for, in order
+	serve    func(w http.ResponseWriter, r *http.Request) // answers every request
+}
+
+// newWorld makes a plugin folder holding the launcher, VERSION and a
+// checksums.txt that lists fakeProgram for this platform, a release server
+// that serves fakeProgram, and a PATH with baseTools and the extra tools.
+func newWorld(t *testing.T, shell string, extra ...string) *world {
+	t.Helper()
+	base := t.TempDir()
+	w := &world{
+		t:     t,
+		shell: shell,
+		root:  filepath.Join(base, "my plugins", "continual learning"),
+		data:  filepath.Join(base, "plugin data"),
+		tools: filepath.Join(base, "tools"),
+	}
+	launcher, err := os.ReadFile(launcherScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.writeFile("bin/continual-learning", string(launcher))
+	w.writeFile("VERSION", testVersion+"\n")
+	var sums strings.Builder
+	for _, name := range releaseNames {
+		sum := strings.Repeat("0", 64)
+		if name == hostAsset {
+			sum = sha256Hex(fakeProgram)
+		}
+		fmt.Fprintf(&sums, "%s  %s\n", sum, name)
+	}
+	w.writeFile("checksums.txt", sums.String())
+
+	if err := os.MkdirAll(w.tools, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range append(slices.Clone(baseTools), extra...) {
+		w.addTool(tool)
+	}
+
+	w.serve = w.release(fakeProgram)
+	w.server = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w.mu.Lock()
+		w.requests = append(w.requests, r.URL.Path)
+		serve := w.serve
+		w.mu.Unlock()
+		serve(rw, r)
+	}))
+	t.Cleanup(w.server.Close)
+
+	w.env = map[string]string{
+		"PATH":                            w.tools,
+		"HOME":                            base,
+		"CLAUDE_PLUGIN_DATA":              w.data,
+		"CONTINUAL_LEARNING_DOWNLOAD_URL": w.server.URL,
+		"GOCACHE":                         goCache(t),
+	}
+	return w
+}
+
+// goCacheDir is the build cache of the go command, so that builds from
+// source in the tests reuse it.
+var goCacheDir = sync.OnceValues(func() (string, error) {
+	out, err := exec.Command("go", "env", "GOCACHE").Output()
+	return strings.TrimSpace(string(out)), err
+})
+
+func goCache(t *testing.T) string {
+	t.Helper()
+	dir, err := goCacheDir()
+	if err != nil {
+		t.Fatalf("go env GOCACHE: %v", err)
+	}
+	return dir
+}
+
+// writeFile writes a file in the plugin folder.
+func (w *world) writeFile(name, content string) {
+	w.t.Helper()
+	path := filepath.Join(w.root, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// addTool puts a command of this machine on the world's PATH, or fails the
+// test if the machine does not have it.
+func (w *world) addTool(name string) {
+	w.t.Helper()
+	path, err := exec.LookPath(name)
+	if err != nil {
+		w.t.Fatalf("%s is not installed", name)
+	}
+	if err := os.Symlink(path, filepath.Join(w.tools, name)); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// fakeTool puts a shell script on the world's PATH under name.
+func (w *world) fakeTool(name, script string) {
+	w.t.Helper()
+	path := filepath.Join(w.tools, name)
+	_ = os.Remove(path)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil { //nolint:gosec // a command on the test's PATH must be executable
+		w.t.Fatal(err)
+	}
+}
+
+// release returns a handler that serves body as this version's file for
+// this platform, and 404 for anything else.
+func (w *world) release(body string) func(http.ResponseWriter, *http.Request) {
+	return func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v"+testVersion+"/"+hostAsset {
+			http.NotFound(rw, r)
+			return
+		}
+		_, _ = rw.Write([]byte(body))
+	}
+}
+
+func (w *world) setServe(serve func(http.ResponseWriter, *http.Request)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.serve = serve
+}
+
+// requested returns the paths the server was asked for, in order.
+func (w *world) requested() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.requests)
+}
+
+func (w *world) requestCount() int { return len(w.requested()) }
+
+// launched is how one run of the launcher ended.
+type launched struct {
+	stdout, stderr string
+	code           int
+	elapsed        time.Duration
+}
+
+// run runs the launcher with the shell, as Claude Code runs it, with args
+// and stdin. It runs in the plugin folder, so anything a bad VERSION made
+// the shell run would leave its mark there.
+func (w *world) run(stdin string, args ...string) launched {
+	w.t.Helper()
+	cmd := exec.CommandContext(w.t.Context(), w.shell, append([]string{filepath.Join(w.root, "bin", "continual-learning")}, args...)...)
+	cmd.Dir = w.root
+	for k, v := range w.env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	cmd.Stdin = strings.NewReader(stdin)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	start := time.Now()
+	err := cmd.Run()
+	res := launched{stdout: stdout.String(), stderr: stderr.String(), elapsed: time.Since(start)}
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit):
+		res.code = exit.ExitCode()
+	case err != nil:
+		w.t.Fatal(err)
+	}
+	return res
+}
+
+// cacheDir is where the launcher keeps the binary of testVersion.
+func (w *world) cacheDir() string {
+	return filepath.Join(w.data, "bin", testVersion)
+}
+
+// cached lists the files in the cache folder.
+func (w *world) cached() []string {
+	w.t.Helper()
+	entries, err := os.ReadDir(w.cacheDir())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// wantRan checks that the launcher ran fakeProgram with args and stdin.
+func (w *world) wantRan(res launched, stdin string, args ...string) {
+	w.t.Helper()
+	want := "fake"
+	for _, a := range args {
+		want += " [" + a + "]"
+	}
+	want += "\n" + stdin
+	if res.code != 0 || res.stdout != want || res.stderr != "" {
+		w.t.Errorf("exit %d, stdout %q, stderr %q; want 0, %q and nothing", res.code, res.stdout, res.stderr, want)
+	}
+}
+
+// wantInactive checks that the launcher gave up the way the spec says: exit
+// 0, nothing on stdout, and one line on stderr that names the README and
+// contains each of the words.
+func (w *world) wantInactive(res launched, words ...string) {
+	w.t.Helper()
+	if res.code != 0 || res.stdout != "" {
+		w.t.Errorf("exit %d, stdout %q; want 0 and nothing", res.code, res.stdout)
+	}
+	if strings.Count(res.stderr, "\n") != 1 || !strings.HasSuffix(res.stderr, "\n") || !strings.Contains(res.stderr, readmeURL) {
+		w.t.Errorf("stderr %q, want one line that names the README", res.stderr)
+	}
+	for _, word := range words {
+		if !strings.Contains(res.stderr, word) {
+			w.t.Errorf("stderr %q does not say %q", res.stderr, word)
+		}
+	}
+}
+
+// eachShell runs test once under each shell, in parallel.
+func eachShell(t *testing.T, test func(t *testing.T, shell string)) {
+	t.Helper()
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			test(t, shell)
+		})
+	}
+}
+
+func TestLauncherDownloadsVerifiesAndRuns(t *testing.T) {
+	t.Parallel()
+	eachShell(t, func(t *testing.T, shell string) {
+		w := newWorld(t, shell, "curl", "shasum")
+		res := w.run(`{"hook_event_name":"Stop"}`, "hook")
+		w.wantRan(res, `{"hook_event_name":"Stop"}`, "hook")
+		if got := w.requested(); !slices.Equal(got, []string{"/v" + testVersion + "/" + hostAsset}) {
+			t.Errorf("requests %q", got)
+		}
+		if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+			t.Errorf("the cache holds %q, want only %s", got, hostAsset)
+		}
+	})
+}
+
+func TestLauncherUsesTheCache(t *testing.T) {
+	t.Parallel()
+	eachShell(t, func(t *testing.T, shell string) {
+		w := newWorld(t, shell, "curl", "shasum")
+		w.wantRan(w.run("", "version"), "", "version")
+		// With no downloader on the PATH, only the cache can serve it.
+		if err := os.Remove(filepath.Join(w.tools, "curl")); err != nil {
+			t.Fatal(err)
+		}
+		w.wantRan(w.run("in", "hook"), "in", "hook")
+		if n := w.requestCount(); n != 1 {
+			t.Errorf("%d requests, want 1", n)
+		}
+	})
+}
+
+// TestLauncherFastPath: with the binary cached, the launcher adds little to
+// the time of a hook call.
+func TestLauncherFastPath(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		w := newWorld(t, shell, "curl", "shasum")
+		w.run("", "hook")
+		var times []time.Duration
+		for range 3 {
+			times = append(times, w.run("", "hook").elapsed)
+		}
+		if best := slices.Min(times); best > 50*time.Millisecond {
+			t.Errorf("the fastest of three cached runs took %v, over 50ms", best)
+		}
+	})
+}
+
+func TestLauncherArguments(t *testing.T) {
+	t.Parallel()
+	eachShell(t, func(t *testing.T, shell string) {
+		w := newWorld(t, shell, "curl", "shasum")
+		args := []string{"show", "two words", `quote " and $HOME`, "", "*"}
+		w.wantRan(w.run("", args...), "", args...)
+		if res := w.run("", "exit3"); res.code != 3 {
+			t.Errorf("exit %d, want the program's own 3", res.code)
+		}
+	})
+}
+
+func TestLauncherOverride(t *testing.T) {
+	t.Parallel()
+	eachShell(t, func(t *testing.T, shell string) {
+		w := newWorld(t, shell, "curl", "shasum")
+		w.fakeTool("dev-build", `printf 'dev %s\n' "$*"`)
+		w.env["CONTINUAL_LEARNING_BIN"] = filepath.Join(w.tools, "dev-build")
+		if res := w.run("", "hook"); res.code != 0 || res.stdout != "dev hook\n" {
+			t.Errorf("exit %d, stdout %q; want the override to run", res.code, res.stdout)
+		}
+		if n := w.requestCount(); n != 0 {
+			t.Errorf("%d requests, want none", n)
+		}
+		if _, err := os.Stat(w.data); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the launcher made %s", w.data)
+		}
+
+		w.env["CONTINUAL_LEARNING_BIN"] = filepath.Join(w.tools, "missing")
+		w.wantInactive(w.run("", "hook"), "CONTINUAL_LEARNING_BIN")
+
+		// Empty is the same as unset.
+		w.env["CONTINUAL_LEARNING_BIN"] = ""
+		w.wantRan(w.run("", "hook"), "", "hook")
+	})
+}
+
+func TestLauncherWithoutPluginData(t *testing.T) {
+	t.Parallel()
+	eachShell(t, func(t *testing.T, shell string) {
+		w := newWorld(t, shell, "curl", "shasum")
+		delete(w.env, "CLAUDE_PLUGIN_DATA")
+		w.wantRan(w.run("", "hook"), "", "hook")
+		if _, err := os.Stat(filepath.Join(w.root, ".cache", testVersion, hostAsset)); err != nil {
+			t.Errorf("the binary is not cached in the plugin folder: %v", err)
+		}
+	})
+}
+
+// TestLauncherTools: each downloader and each checksum tool works alone.
+func TestLauncherTools(t *testing.T) {
+	t.Parallel()
+	for _, tools := range [][]string{{"curl", "shasum"}, {"curl", "sha256sum"}, {"wget", "shasum"}, {"wget", "sha256sum"}} {
+		t.Run(strings.Join(tools, "+"), func(t *testing.T) {
+			for _, tool := range tools {
+				if _, err := exec.LookPath(tool); err != nil {
+					t.Skipf("%s is not installed here; CI runs this case on Linux", tool)
+				}
+			}
+			eachShell(t, func(t *testing.T, shell string) {
+				w := newWorld(t, shell, tools...)
+				w.wantRan(w.run("", "hook"), "", "hook")
+			})
+		})
+	}
+}
+
+// TestLauncherPlatforms: each name uname -sm may give maps to a release
+// file. The fake uname prints the same line whatever it is asked, which
+// holds because the launcher asks once, for both names.
+func TestLauncherPlatforms(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ uname, asset string }{
+		{"Darwin arm64", "continual-learning_darwin_arm64"},
+		{"Darwin x86_64", "continual-learning_darwin_amd64"},
+		{"Linux x86_64", "continual-learning_linux_amd64"},
+		{"Linux amd64", "continual-learning_linux_amd64"},
+		{"Linux aarch64", "continual-learning_linux_arm64"},
+		{"Linux arm64", "continual-learning_linux_arm64"},
+	}
+	eachShell(t, func(t *testing.T, shell string) {
+		for _, tt := range tests {
+			w := newWorld(t, shell, "curl", "shasum")
+			w.fakeTool("uname", "echo '"+tt.uname+"'")
+			// The file for another platform cannot run here, so only the
+			// request is checked: the checksum of this platform's file
+			// stands in for it.
+			w.writeFile("checksums.txt", sha256Hex(fakeProgram)+"  "+tt.asset+"\n")
+			w.setServe(func(rw http.ResponseWriter, r *http.Request) { _, _ = rw.Write([]byte(fakeProgram)) })
+			w.run("", "hook")
+			if want := []string{"/v" + testVersion + "/" + tt.asset}; !slices.Equal(w.requested(), want) {
+				t.Errorf("uname %q: requests %q, want %q", tt.uname, w.requested(), want)
+			}
+		}
+	})
+}
+
+func TestLauncherUnsupportedPlatform(t *testing.T) {
+	t.Parallel()
+	eachShell(t, func(t *testing.T, shell string) {
+		for _, uname := range []string{"Plan9 mips", "FreeBSD amd64", "Linux i686", "Darwin", "", "Linux x86_64 extra"} {
+			w := newWorld(t, shell, "curl", "shasum", "go")
+			w.fakeTool("uname", "echo '"+uname+"'")
+			w.wantInactive(w.run("", "hook"), "platform")
+			if n := w.requestCount(); n != 0 {
+				t.Errorf("uname %q: %d requests, want none", uname, n)
+			}
+		}
+	})
+}
+
+// TestLauncherOfflineWithoutGo: no release server and no Go.
+func TestLauncherOfflineWithoutGo(t *testing.T) {
+	t.Parallel()
+	eachShell(t, func(t *testing.T, shell string) {
+		w := newWorld(t, shell, "curl", "shasum")
+		w.server.Close()
+		w.wantInactive(w.run("", "hook"), "download", "Go")
+		if got := w.cached(); slices.Contains(got, hostAsset) {
+			t.Errorf("the cache holds %q", got)
+		}
+	})
+}
+
+// TestLauncherTellsClaude: when the launcher gives up during a session's
+// first hook, Claude is told the plugin is inactive, and only then: other
+// events and the tool server must not get text they cannot read.
+func TestLauncherTellsClaude(t *testing.T) {
+	t.Parallel()
+	startup, err := os.ReadFile("internal/hook/testdata/payloads/session-start-startup.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := os.ReadFile("internal/hook/testdata/payloads/user-prompt-submit.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eachShell(t, func(t *testing.T, shell string) {
+		w := newWorld(t, shell, "shasum")
+		res := w.run(string(startup), "hook")
+		var answer struct {
+			HookSpecificOutput struct {
+				HookEventName     string `json:"hookEventName"`
+				AdditionalContext string `json:"additionalContext"`
+			} `json:"hookSpecificOutput"`
+		}
+		if err := json.Unmarshal([]byte(res.stdout), &answer, json.RejectUnknownMembers(true)); err != nil {
+			t.Fatalf("stdout %q is not a hook answer: %v", res.stdout, err)
+		}
+		if a := answer.HookSpecificOutput; a.HookEventName != "SessionStart" || !strings.Contains(a.AdditionalContext, "inactive") || !strings.Contains(a.AdditionalContext, readmeURL) {
+			t.Errorf("answer %+v, want SessionStart context that says the plugin is inactive and names the README", a)
+		}
+		if res.code != 0 || strings.Count(res.stderr, "\n") != 1 {
+			t.Errorf("exit %d, stderr %q", res.code, res.stderr)
+		}
+
+		w.wantInactive(w.run(string(prompt), "hook"))
+		w.wantInactive(w.run(`{"jsonrpc":"2.0","id":0,"method":"initialize"}`+"\n", "mcp"))
+		w.wantInactive(w.run("", "version"))
+
+		// The reason kept from the last failure is shown again only if it
+		// is plain text: here it would break the JSON.
+		for _, kept := range []string{`"}],"x":"\`, "a\ttab", "caf\u00e9"} {
+			if err := os.WriteFile(filepath.Join(w.cacheDir(), "failed"), []byte(kept+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			res := w.run(string(startup), "hook")
+			if !jsontext.Value(res.stdout).IsValid() || !strings.Contains(res.stdout, "inactive") || strings.Contains(res.stdout, kept) {
+				t.Errorf("kept reason %q: stdout %q, want a valid answer without it", kept, res.stdout)
+			}
+		}
+	})
+}
+
+func TestLauncherBuildsFromSource(t *testing.T) {
+	t.Parallel()
+	source := func(w *world) {
+		w.writeFile("go.mod", "module example.com/fake\n\ngo 1.27\n")
+		w.writeFile("cmd/continual-learning/main.go", `package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() { fmt.Println("built from source", os.Args[1:]) }
+`)
+	}
+	eachShell(t, func(t *testing.T, shell string) {
+		t.Run("no curl or wget", func(t *testing.T) {
+			w := newWorld(t, shell, "shasum", "go")
+			source(w)
+			if res := w.run("", "hook"); res.code != 0 || res.stdout != "built from source [hook]\n" {
+				t.Errorf("exit %d, stdout %q, stderr %q", res.code, res.stdout, res.stderr)
+			}
+			if n := w.requestCount(); n != 0 {
+				t.Errorf("%d requests, want none", n)
+			}
+			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+				t.Errorf("the cache holds %q", got)
+			}
+		})
+		t.Run("the download fails", func(t *testing.T) {
+			w := newWorld(t, shell, "curl", "shasum", "go")
+			source(w)
+			w.setServe(func(rw http.ResponseWriter, r *http.Request) { http.Error(rw, "gone", http.StatusInternalServerError) })
+			if res := w.run("", "hook"); res.code != 0 || res.stdout != "built from source [hook]\n" {
+				t.Errorf("exit %d, stdout %q, stderr %q", res.code, res.stdout, res.stderr)
+			}
+		})
+		t.Run("the build fails too", func(t *testing.T) {
+			w := newWorld(t, shell, "shasum", "go")
+			w.writeFile("go.mod", "module example.com/fake\n\ngo 1.27\n")
+			w.writeFile("cmd/continual-learning/main.go", "package main\n\nthis is not Go\n")
+			w.wantInactive(w.run("", "hook"), "build")
+			if got := w.cached(); slices.Contains(got, hostAsset) {
+				t.Errorf("the cache holds %q", got)
+			}
+		})
+	})
+}
+
+// evilProgram returns a program that leaves a file behind if it ever runs.
+func evilProgram(t *testing.T) (program, ranFile string) {
+	t.Helper()
+	ranFile = filepath.Join(t.TempDir(), "it ran")
+	return "#!/bin/sh\n: > '" + ranFile + "'\n", ranFile
+}
+
+// TestLauncherRefusesBadDownloads: whatever arrives that is not the
+// released file is deleted and never run.
+func TestLauncherRefusesBadDownloads(t *testing.T) {
+	t.Parallel()
+	evil, ranFile := evilProgram(t)
+	tests := []struct {
+		name  string
+		serve func(rw http.ResponseWriter, r *http.Request)
+	}{
+		{"another program", func(rw http.ResponseWriter, r *http.Request) { _, _ = rw.Write([]byte(evil)) }},
+		{"an HTML error page with status 200", func(rw http.ResponseWriter, r *http.Request) {
+			rw.Header().Set("Content-Type", "text/html")
+			_, _ = rw.Write([]byte("<!DOCTYPE html><html><body>Not Found</body></html>"))
+		}},
+		{"a truncated download", func(rw http.ResponseWriter, r *http.Request) {
+			rw.Header().Set("Content-Length", fmt.Sprint(len(fakeProgram)))
+			_, _ = rw.Write([]byte(fakeProgram[:len(fakeProgram)/2]))
+			panic(http.ErrAbortHandler)
+		}},
+		{"the program with a byte added", func(rw http.ResponseWriter, r *http.Request) { _, _ = rw.Write([]byte(fakeProgram + "\n")) }},
+		{"nothing", func(rw http.ResponseWriter, r *http.Request) {}},
+	}
+	eachShell(t, func(t *testing.T, shell string) {
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				w := newWorld(t, shell, "curl", "shasum")
+				w.setServe(tt.serve)
+				w.wantInactive(w.run("", "hook"))
+				if _, err := os.Stat(ranFile); err == nil {
+					t.Fatal("the downloaded file ran")
+				}
+				for _, name := range w.cached() {
+					if name != "failed" {
+						t.Errorf("the cache holds %s", name)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestLauncherNeedsAChecksum(t *testing.T) {
+	t.Parallel()
+	eachShell(t, func(t *testing.T, shell string) {
+		for name, sums := range map[string]string{
+			"no checksums.txt":            "",
+			"no line for this platform":   strings.Repeat("0", 64) + "  continual-learning_plan9_mips\n",
+			"a line that is not a hash":   "not-a-hash  " + hostAsset + "\n",
+			"the hash in capital letters": strings.ToUpper(sha256Hex(fakeProgram)) + "  " + hostAsset + "\n",
+		} {
+			w := newWorld(t, shell, "curl", "shasum")
+			if sums == "" {
+				if err := os.Remove(filepath.Join(w.root, "checksums.txt")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				w.writeFile("checksums.txt", sums)
+			}
+			w.wantInactive(w.run("", "hook"), "checksum")
+			if n := w.requestCount(); n != 0 {
+				t.Errorf("%s: %d requests, want none", name, n)
+			}
+		}
+	})
+}
+
+// TestLauncherWaitsAfterAFailure: after a failed download, calls in the
+// next ten minutes give up at once instead of trying again, so a session
+// with no network is not slowed down on every hook.
+func TestLauncherWaitsAfterAFailure(t *testing.T) {
+	t.Parallel()
+	eachShell(t, func(t *testing.T, shell string) {
+		w := newWorld(t, shell, "curl", "shasum")
+		w.setServe(func(rw http.ResponseWriter, r *http.Request) { http.Error(rw, "busy", http.StatusServiceUnavailable) })
+		w.wantInactive(w.run("", "hook"))
+		w.wantInactive(w.run("", "hook"))
+		if n := w.requestCount(); n != 1 {
+			t.Errorf("%d requests, want 1: the second call should not have tried", n)
+		}
+
+		// Ten minutes later it tries again, and this time it works.
+		old := time.Now().Add(-11 * time.Minute)
+		if err := os.Chtimes(filepath.Join(w.cacheDir(), "failed"), old, old); err != nil {
+			t.Fatal(err)
+		}
+		w.setServe(w.release(fakeProgram))
+		w.wantRan(w.run("", "hook"), "", "hook")
+		if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+			t.Errorf("the cache holds %q, want only the binary", got)
+		}
+	})
+}
+
+// TestLauncherRace: launchers that start together on a first run all run
+// the program, and leave one binary and nothing else.
+func TestLauncherRace(t *testing.T) {
+	t.Parallel()
+	eachShell(t, func(t *testing.T, shell string) {
+		w := newWorld(t, shell, "curl", "shasum")
+		results := make([]launched, 8)
+		var wg sync.WaitGroup
+		for i := range results {
+			wg.Go(func() { results[i] = w.run("", "hook") })
+		}
+		wg.Wait()
+		for _, res := range results {
+			w.wantRan(res, "", "hook")
+		}
+		if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+			t.Errorf("the cache holds %q, want only %s", got, hostAsset)
+		}
+	})
+}
+
+func TestLauncherOddVersion(t *testing.T) {
+	t.Parallel()
+	t.Run("rejected", func(t *testing.T) {
+		eachShell(t, func(t *testing.T, shell string) {
+			for _, version := range []string{
+				"", "\n", "1.2", "1.2.3.4", "01.2.3", "1.02.3", "v1.2.3", "1.2.3-rc.1", "1..3", ".1.2", "1.2.",
+				"1.2.3\n9.9.9\n", "1.2.3 \n", " 1.2.3\n", "../../../etc\n", "1.2.3/../x\n",
+				"$(touch it-ran)\n", "1.2.3;touch it-ran\n", "`touch it-ran`\n", "1.2.3\r\n",
+			} {
+				w := newWorld(t, shell, "curl", "shasum", "go")
+				w.writeFile("VERSION", version)
+				res := w.run("", "hook")
+				w.wantInactive(res, "VERSION")
+				if n := w.requestCount(); n != 0 {
+					t.Errorf("VERSION %q: %d requests", version, n)
+				}
+				if _, err := os.Stat(filepath.Join(w.root, "it-ran")); err == nil {
+					t.Errorf("VERSION %q ran a command", version)
+				}
+			}
+		})
+	})
+	t.Run("accepted", func(t *testing.T) {
+		eachShell(t, func(t *testing.T, shell string) {
+			// No final newline is still one line.
+			w := newWorld(t, shell, "curl", "shasum")
+			w.writeFile("VERSION", testVersion)
+			w.wantRan(w.run("", "hook"), "", "hook")
+		})
+	})
+}
+
+// TestLauncherOddPluginPath: a plugin folder whose path a shell would
+// split or expand.
+func TestLauncherOddPluginPath(t *testing.T) {
+	t.Parallel()
+	eachShell(t, func(t *testing.T, shell string) {
+		w := newWorld(t, shell, "curl", "shasum")
+		odd := filepath.Join(t.TempDir(), `it's "a" $HOME *`, "plugin")
+		if err := os.MkdirAll(filepath.Dir(odd), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(w.root, odd); err != nil {
+			t.Fatal(err)
+		}
+		w.root = odd
+		delete(w.env, "CLAUDE_PLUGIN_DATA") // so the cache is inside the odd path too
+		w.wantRan(w.run("", "hook"), "", "hook")
+		if _, err := os.Stat(filepath.Join(odd, ".cache", testVersion, hostAsset)); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// TestPluginLauncher checks the real launcher: it is executable, as Claude
+// Code runs it without a shell, and with the override it runs the program
+// built from this module.
+func TestPluginLauncher(t *testing.T) {
+	t.Parallel()
+	info, err := os.Stat(launcherScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o111 != 0o111 {
+		t.Errorf("%s has mode %v, want it executable by everyone", launcherScript, info.Mode().Perm())
+	}
+	bin := filepath.Join(t.TempDir(), "continual-learning")
+	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "./cmd/continual-learning").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	cmd := exec.CommandContext(t.Context(), "./"+launcherScript, "version")
+	cmd.Env = []string{"CONTINUAL_LEARNING_BIN=" + bin, "PATH=/usr/bin:/bin"}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(out)); got != solution.Version() {
+		t.Errorf("version %q, want %q", got, solution.Version())
+	}
+}

@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sunderee/claude-continual-learning/solution"
 )
 
 // releaseNames are the four release binaries, in the order checksums.txt lists them.
@@ -88,7 +90,7 @@ func runMake(t *testing.T, dir string, env []string, args ...string) (string, er
 	for _, kv := range os.Environ() {
 		key, _, _ := strings.Cut(kv, "=")
 		switch key {
-		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "VERSION", "DIST":
+		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "VERSION", "DIST", "TAG":
 			continue
 		}
 		cmd.Env = append(cmd.Env, kv)
@@ -420,4 +422,100 @@ func TestReleasePrepRestoresFilesWhenTheBuildFails(t *testing.T) {
 		t.Errorf("output does not say the files were restored:\n%s", out)
 	}
 	assertFilesUnchanged(t, dir, before)
+}
+
+// TestReleaseVerify: the release workflow publishes only after make
+// release-verify passes, which needs the tag to name VERSION and the four
+// binaries built from the source to have the checksums in checksums.txt.
+func TestReleaseVerify(t *testing.T) {
+	skipIfShort(t)
+	t.Parallel()
+
+	// A module whose checksums.txt was made from its own source, as
+	// release-prep makes it.
+	dist := t.TempDir()
+	if out, err := runMake(t, ".", nil, "checksums", "DIST="+dist); err != nil {
+		t.Fatalf("make checksums: %v\n%s", err, out)
+	}
+	sums, err := os.ReadFile(filepath.Join(dist, "checksums.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared := func(t *testing.T) string {
+		t.Helper()
+		dir := copyModule(t, "solution")
+		if err := os.WriteFile(filepath.Join(dir, "checksums.txt"), sums, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	tag := "v" + solution.Version()
+
+	verify := func(t *testing.T, dir string, env ...string) (string, error) {
+		t.Helper()
+		return runMake(t, dir, env, "release-verify", "DIST="+t.TempDir())
+	}
+	refuse := func(t *testing.T, dir, why string, env ...string) {
+		t.Helper()
+		out, err := verify(t, dir, env...)
+		if err == nil {
+			t.Fatalf("release-verify passed:\n%s", out)
+		}
+		if !strings.Contains(out, why) {
+			t.Errorf("the output does not mention %s:\n%s", why, out)
+		}
+	}
+
+	t.Run("the source the checksums came from", func(t *testing.T) {
+		t.Parallel()
+		if out, err := verify(t, prepared(t), "TAG="+tag); err != nil {
+			t.Fatalf("release-verify: %v\n%s", err, out)
+		}
+	})
+	t.Run("no tag", func(t *testing.T) {
+		t.Parallel()
+		refuse(t, prepared(t), "TAG")
+	})
+	for _, other := range []string{"v9.9.9", solution.Version(), tag + "x", tag + "\n", "$(touch pwned)"} {
+		t.Run(fmt.Sprintf("tag %q", other), func(t *testing.T) {
+			t.Parallel()
+			dir := prepared(t)
+			refuse(t, dir, "VERSION", "TAG="+other)
+			if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
+				t.Error("the tag ran a command")
+			}
+		})
+	}
+	t.Run("no checksums.txt", func(t *testing.T) {
+		t.Parallel()
+		dir := prepared(t)
+		if err := os.Remove(filepath.Join(dir, "checksums.txt")); err != nil {
+			t.Fatal(err)
+		}
+		refuse(t, dir, "checksums.txt", "TAG="+tag)
+	})
+	t.Run("a checksum changed", func(t *testing.T) {
+		t.Parallel()
+		dir := prepared(t)
+		changed := bytes.Clone(sums)
+		changed[0] = "123456789abcdef0"[strings.IndexByte("0123456789abcdef", changed[0])]
+		if err := os.WriteFile(filepath.Join(dir, "checksums.txt"), changed, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refuse(t, dir, "checksums.txt", "TAG="+tag)
+	})
+	t.Run("the source changed", func(t *testing.T) {
+		t.Parallel()
+		dir := prepared(t)
+		path := filepath.Join(dir, "cmd", "continual-learning", "main.go")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const from, to = "Usage: continual-learning <command>", "Usage: continual-learning <Command>"
+		if err := os.WriteFile(path, bytes.Replace(data, []byte(from), []byte(to), 1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refuse(t, dir, "checksums.txt", "TAG="+tag)
+	})
 }

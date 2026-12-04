@@ -1,0 +1,109 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+// closed is what gh issue list --state closed --json
+// number,title,milestone,closedAt,stateReason prints, in its own order:
+// newest first.
+const closed = `[
+{"closedAt":"2026-12-20T10:00:00Z","milestone":{"number":2,"title":"M1 Ledger and secrets","description":"","dueOn":null},"number":13,"stateReason":"COMPLETED","title":"Ledger format: parser and canonical renderer for LEARNINGS.md"},
+{"closedAt":"2026-12-19T10:00:00Z","milestone":null,"number":70,"stateReason":"COMPLETED","title":"Fix a typo in the README"},
+{"closedAt":"2026-12-18T10:00:00Z","milestone":{"number":1,"title":"M0 Foundations","description":"x","dueOn":null},"number":12,"stateReason":"COMPLETED","title":"Spike: install from the marketplace end to end"},
+{"closedAt":"2026-12-17T10:00:00Z","milestone":{"number":1,"title":"M0 Foundations","description":"x","dueOn":null},"number":66,"stateReason":"NOT_PLANNED","title":"Ship a Windows build"},
+{"closedAt":"2026-12-05T10:00:00Z","milestone":{"number":1,"title":"M0 Foundations","description":"x","dueOn":null},"number":10,"stateReason":"COMPLETED","title":"Launcher: fetch the binary from GitHub Releases"},
+{"closedAt":"2026-12-04T10:00:00Z","milestone":{"number":1,"title":"M0 Foundations","description":"x","dueOn":null},"number":1,"stateReason":"COMPLETED","title":"Repository layout"}
+]`
+
+func runNotes(t *testing.T, input string, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	code = run(args, strings.NewReader(input), &out, &errOut)
+	return out.String(), errOut.String(), code
+}
+
+func TestFirstRelease(t *testing.T) {
+	got, stderr, code := runNotes(t, closed, "-version", "0.1.0")
+	if code != 0 || stderr != "" {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	want := `Claude Continual Learning 0.1.0.
+
+To check a file you downloaded, run ` + "`grep <its name> checksums.txt | sha256sum -c`" + ` in the folder that holds both. Older macOS has ` + "`shasum -a 256 -c`" + ` instead of ` + "`sha256sum -c`" + `.
+
+## M0 Foundations
+
+- Repository layout (#1)
+- Launcher: fetch the binary from GitHub Releases (#10)
+- Spike: install from the marketplace end to end (#12)
+
+## M1 Ledger and secrets
+
+- Ledger format: parser and canonical renderer for LEARNINGS.md (#13)
+
+## Other
+
+- Fix a typo in the README (#70)
+`
+	if got != want {
+		t.Errorf("notes:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestLaterRelease: only issues closed after the previous release count.
+func TestLaterRelease(t *testing.T) {
+	got, _, code := runNotes(t, closed, "-version", "0.2.0", "-since", "2026-12-18T10:00:00Z")
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range []string{"Claude Continual Learning 0.2.0.", "(#13)", "(#70)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("notes do not contain %q:\n%s", want, got)
+		}
+	}
+	for _, old := range []string{"(#12)", "(#10)", "(#1)", "M0 Foundations"} {
+		if strings.Contains(got, old) {
+			t.Errorf("notes contain %q, closed before the previous release:\n%s", old, got)
+		}
+	}
+}
+
+func TestNothingClosed(t *testing.T) {
+	got, _, code := runNotes(t, closed, "-version", "0.2.1", "-since", "2026-12-20T10:00:00Z")
+	if code != 0 || !strings.HasSuffix(got, "\nNo issues were closed since the previous release.\n") || strings.Contains(got, "##") {
+		t.Errorf("exit %d, notes:\n%s", code, got)
+	}
+	got, _, code = runNotes(t, "[]", "-version", "0.1.0")
+	if code != 0 || !strings.HasSuffix(got, "\nNo issues were closed.\n") {
+		t.Errorf("exit %d, notes:\n%s", code, got)
+	}
+}
+
+func TestNotesRefuse(t *testing.T) {
+	tests := []struct {
+		name, input string
+		args        []string
+	}{
+		{"no version", closed, nil},
+		{"a version with a v", closed, []string{"-version", "v0.1.0"}},
+		{"a version that is not one", closed, []string{"-version", "0.1"}},
+		{"a since that is not a time", closed, []string{"-version", "0.1.0", "-since", "yesterday"}},
+		{"input that is not JSON", "not json", []string{"-version", "0.1.0"}},
+		{"input that is not a list", `{"number":1}`, []string{"-version", "0.1.0"}},
+		{"an issue with no number", `[{"title":"x","closedAt":"2026-12-04T10:00:00Z"}]`, []string{"-version", "0.1.0"}},
+		{"an issue with no time it closed", `[{"number":1,"title":"x"}]`, []string{"-version", "0.1.0"}},
+		{"a title over two lines", `[{"number":1,"title":"x\ny","closedAt":"2026-12-04T10:00:00Z"}]`, []string{"-version", "0.1.0"}},
+		{"an argument left over", closed, []string{"-version", "0.1.0", "extra"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, stderr, code := runNotes(t, tt.input, tt.args...)
+			if code == 0 || out != "" || stderr == "" {
+				t.Errorf("exit %d, stdout %q, stderr %q; want a failure, nothing on stdout and a reason", code, out, stderr)
+			}
+		})
+	}
+}
