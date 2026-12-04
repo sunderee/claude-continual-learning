@@ -20,14 +20,20 @@ import (
 
 var update = flag.Bool("update", false, "rewrite the golden answers in testdata/answers")
 
-// testBudget keeps tests of slow handlers short.
-const testBudget = 50 * time.Millisecond
+// Budgets for tests. A test that needs the budget to run out uses the short
+// one, so it stays quick. Every other test uses the long one, so a slow
+// machine with the race detector on cannot run out of budget and turn an
+// answer into no answer.
+const (
+	shortBudget = 50 * time.Millisecond
+	longBudget  = 10 * time.Second
+)
 
 // run runs a Dispatcher with handlers h on input and returns what it wrote
 // to stdout and to its log.
 func run(tb testing.TB, h Handlers, input io.Reader) (stdout, log string) {
 	tb.Helper()
-	return runWithin(tb, testBudget, h, input)
+	return runWithin(tb, longBudget, h, input)
 }
 
 // runWithin is run with the given budget.
@@ -211,6 +217,7 @@ func TestAnswersRefusedForTheWrongEvent(t *testing.T) {
 func TestRunFailsOpen(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
+	const timedOut = "no answer within"
 	tests := []struct {
 		name    string
 		handler func(context.Context, *UserPromptSubmit) (Answer, error)
@@ -238,18 +245,22 @@ func TestRunFailsOpen(t *testing.T) {
 		{"hangs and ignores the context", func(context.Context, *UserPromptSubmit) (Answer, error) {
 			<-release
 			return AddContext("too late"), nil
-		}, "no answer within"},
+		}, timedOut},
 		{"answers when the context ends", func(ctx context.Context, _ *UserPromptSubmit) (Answer, error) {
 			<-ctx.Done()
 			return AddContext("too late"), nil
-		}, "no answer within"},
+		}, timedOut},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			budget := longBudget
+			if tt.want == timedOut {
+				budget = shortBudget
+			}
 			start := time.Now()
-			out, log := run(t, Handlers{UserPromptSubmit: tt.handler}, bytes.NewReader(readPayload(t, "user-prompt-submit")))
-			if elapsed := time.Since(start); elapsed > 20*testBudget {
-				t.Errorf("Run took %v with a budget of %v", elapsed, testBudget)
+			out, log := runWithin(t, budget, Handlers{UserPromptSubmit: tt.handler}, bytes.NewReader(readPayload(t, "user-prompt-submit")))
+			if elapsed := time.Since(start); elapsed > budget+time.Second {
+				t.Errorf("Run took %v with a budget of %v", elapsed, budget)
 			}
 			if out != "" {
 				t.Errorf("stdout = %q, want nothing", out)
@@ -323,9 +334,7 @@ func TestRunPayloadSizeLimit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var seen []Event
-			// Decoding 4 MiB with the race detector on takes longer than
-			// testBudget.
-			_, log := runWithin(t, 10*time.Second, answering(Answer{}, &seen), strings.NewReader(bigPrompt(tt.size)))
+			_, log := run(t, answering(Answer{}, &seen), strings.NewReader(bigPrompt(tt.size)))
 			if got := len(seen) == 1; got != tt.handled {
 				t.Errorf("handled = %v, want %v", got, tt.handled)
 			}
@@ -377,9 +386,9 @@ func TestRunGivesUpOnStdinThatNeverEnds(t *testing.T) {
 	r := blocked{release: make(chan struct{})}
 	t.Cleanup(func() { close(r.release) })
 	start := time.Now()
-	out, log := run(t, Handlers{}, r)
-	if elapsed := time.Since(start); elapsed > 20*testBudget {
-		t.Errorf("Run took %v with a budget of %v", elapsed, testBudget)
+	out, log := runWithin(t, shortBudget, Handlers{}, r)
+	if elapsed := time.Since(start); elapsed > shortBudget+time.Second {
+		t.Errorf("Run took %v with a budget of %v", elapsed, shortBudget)
 	}
 	if out != "" {
 		t.Errorf("stdout = %q, want nothing", out)
@@ -398,7 +407,7 @@ func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("broken p
 func TestRunLogsAnAnswerItCannotWrite(t *testing.T) {
 	var logged bytes.Buffer
 	var seen []Event
-	d := Dispatcher{Handlers: answering(AddContext("x"), &seen), Budget: testBudget, Log: slog.New(slog.NewTextHandler(&logged, nil))}
+	d := Dispatcher{Handlers: answering(AddContext("x"), &seen), Budget: longBudget, Log: slog.New(slog.NewTextHandler(&logged, nil))}
 	d.Run(context.Background(), bytes.NewReader(readPayload(t, "session-start-startup")), failingWriter{})
 	logLines(t, logged.String(), 1)
 	if !strings.Contains(logged.String(), "broken pipe") {
@@ -446,7 +455,7 @@ func FuzzRun(f *testing.F) {
 	f.Fuzz(func(t *testing.T, input string) {
 		var out bytes.Buffer
 		logged := &records{}
-		d := Dispatcher{Handlers: h, Budget: time.Second, Log: slog.New(logged)}
+		d := Dispatcher{Handlers: h, Budget: longBudget, Log: slog.New(logged)}
 		d.Run(context.Background(), strings.NewReader(input), &out)
 		if len(logged.messages) > 1 {
 			t.Fatalf("logged %d records: %q", len(logged.messages), logged.messages)

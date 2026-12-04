@@ -143,17 +143,17 @@ func execHook(t *testing.T, bin, project string, input []byte) (time.Duration, *
 	return elapsed, cmd.ProcessState
 }
 
-// maxRSS returns the most memory the process held, in bytes, or 0 where the
-// platform does not report it.
-func maxRSS(state *os.ProcessState) int64 {
+// maxRSS returns the most memory the process held, in bytes, and whether
+// the platform reports that for the process alone. Only macOS does. On
+// Linux, Go starts a child with vfork, so until exec the child shares the
+// test's memory, and exec keeps the peak of that memory as the child's
+// (seen in CI: every case reported the test process's 66 to 85 MiB).
+func maxRSS(state *os.ProcessState) (int64, bool) {
 	usage, ok := state.SysUsage().(*syscall.Rusage)
-	if !ok {
-		return 0
+	if !ok || runtime.GOOS != "darwin" {
+		return 0, false
 	}
-	if runtime.GOOS == "darwin" {
-		return usage.Maxrss // bytes on macOS
-	}
-	return usage.Maxrss * 1024 // kilobytes on Linux
+	return usage.Maxrss, true // in bytes on macOS
 }
 
 // TestHookContract replays every recorded event against the built binary,
@@ -195,8 +195,10 @@ func TestHookContract(t *testing.T) {
 }
 
 // TestHookContractHostileInput checks that the built binary exits 0 with no
-// output, logs one line and stays within a fixed amount of memory, whatever
-// it is given.
+// output and logs one line, whatever it is given, and on macOS that it
+// stays within a fixed amount of memory. On every platform,
+// TestRunReadsAtMostMaxPayload in the hook package checks that it reads at
+// most 4 MiB.
 func TestHookContractHostileInput(t *testing.T) {
 	bin := buildBinary(t)
 	const memoryCap = 64 << 20
@@ -207,7 +209,10 @@ func TestHookContractHostileInput(t *testing.T) {
 			if log := errorLog(t, project); strings.Count(log, "\n") != 1 {
 				t.Errorf("errors.log = %q, want one line", log)
 			}
-			rss := maxRSS(state)
+			rss, ok := maxRSS(state)
+			if !ok {
+				return
+			}
 			if rss > memoryCap {
 				t.Errorf("the hook used %d MiB, over the %d MiB cap", rss>>20, memoryCap>>20)
 			}
