@@ -27,8 +27,10 @@ FUZZTIME ?= 20s
 build:
 	CGO_ENABLED=0 $(GO) build $(BUILD_FLAGS) -o $(DIST)/$(BINARY) ./cmd/$(BINARY)
 
+# -count=1: some tests read files through the go command, which the test
+# cache does not track, so a cached result could be stale.
 test:
-	$(GO) test -race -shuffle=on ./...
+	$(GO) test -race -shuffle=on -count=1 ./...
 
 lint:
 	@unformatted="$$(gofmt -l .)"; \

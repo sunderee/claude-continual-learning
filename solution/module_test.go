@@ -33,10 +33,22 @@ type goModFile struct {
 
 // readGoMod parses the go.mod file at path with the go command's own parser,
 // so formatting tricks cannot hide a directive from the check.
+//
+// The test reads the file itself and hands the parser a copy. go test caches
+// a result by the files the test opened, and a file read only by a
+// subprocess would leave a stale PASS in place after go.mod changed.
 func readGoMod(t *testing.T, path string) (goModFile, error) {
 	t.Helper()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return goModFile{}, err
+	}
+	parsed := filepath.Join(t.TempDir(), "go.mod")
+	if err := os.WriteFile(parsed, content, 0o600); err != nil {
+		return goModFile{}, err
+	}
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(t.Context(), "go", "mod", "edit", "-json", path)
+	cmd := exec.CommandContext(t.Context(), "go", "mod", "edit", "-json", parsed)
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -171,6 +183,8 @@ func testPackageBase(importPath string) string {
 // TestBuildUsesOnlyStandardLibrary checks every package the build and the
 // tests load, with and without the e2e build tag. A package outside the
 // standard library and this module means code was copied in or vendored.
+// go list reads the sources in a subprocess, which the test cache cannot
+// see, so make test runs with -count=1.
 func TestBuildUsesOnlyStandardLibrary(t *testing.T) {
 	for _, tags := range []string{"", "e2e"} {
 		t.Run("tags="+tags, func(t *testing.T) {
