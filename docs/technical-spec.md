@@ -15,9 +15,19 @@ Checked on Claude Code 2.1.336, macOS. "Probe" means one or two headless session
 | A `.claude/rules/*.md` file with `paths:` and a nested `CLAUDE.md` load only when a matching file is read. `InstructionsLoaded` reports which file loaded and why. | Probe |
 | A `Stop` hook can make Claude continue once; the second `Stop` carries `stop_hook_active: true`. | Probe |
 | A prompt-type hook runs from a plugin, but a "no" ends the whole turn. We do not use them. | Probe |
-| Tools from a plugin's MCP server are loaded lazily unless the server is marked `"alwaysLoad": true` in `.mcp.json`. Without the flag, Claude did not call ours from its description alone (0 of 2), and when told to call it, it ran a tool search first (2 of 2). With the flag, the session waits for the server, at most the 5-second connect timeout, and Claude called the tool without a search (5 of 5). The per-tool `_meta` key `anthropic/alwaysLoad` did not make the session wait (a search first in 1 of 2). | Probe, docs |
+| Tools from a plugin's MCP server are loaded lazily unless the server is marked `"alwaysLoad": true` in `.mcp.json`. Without the flag, Claude did not call ours from its description alone (0 of 2), and when told to call it, it ran a tool search first (2 of 2). With the flag, the session waits for the server, at most its 30-second connect timeout, and Claude called the tool without a search (5 of 5). The per-tool `_meta` key `anthropic/alwaysLoad` did not make the session wait (a search first in 1 of 2). | Probe, docs |
 | A `PreToolUse` hook that returns `allow` for our own tool removes the permission prompt. In a headless session with no tools allowed, the call runs with the hook and is denied without it. | Probe, e2e test |
 | Installing from a marketplace copies only the plugin folder and runs no build step. `--plugin-dir` loads the folder in place. | Docs |
+| `claude plugin install continual-learning@sunderee` puts the whole plugin folder, 97 files with the tests, in `<config>/plugins/cache/sunderee/continual-learning/<version>/`, named after `plugin.json`'s version. The launcher stays executable. Adding the marketplace took about 6 seconds and installing under 1. | Probe |
+| `claude plugin marketplace add owner/repo` clones over SSH, then over HTTPS if SSH fails. Neither asks for a login, so a private repository needs a GitHub SSH key or a git credential helper that already holds a token. | Probe |
+| For a plugin installed from a marketplace, `CLAUDE_PLUGIN_DATA` is `<config>/plugins/data/<plugin>-<marketplace>`, here `continual-learning-sunderee`. It does not exist before the first session, and the launcher creates its cache there. | Probe |
+| A release file of a private repository is a 404 for anyone who is not logged in. Until the repository is public, the launcher's download fails for everyone, and only a machine with Go gets the program. | Probe |
+| Hooks and the tool server start before Claude Code checks the login, so a logged-out session in a throwaway config folder shows everything the launcher does. Only the model's turn fails. | Probe |
+| On a first run the session waits for the tool server, which Claude Code gives 30 seconds to connect, and for the `SessionStart` hook, which has no timeout. The server connected after a download of 0.25 seconds from a local stand-in for GitHub Releases, after one of 10 seconds, and after a source build of about 4 seconds with an empty Go build cache (0.5 seconds with a warm one). After a download of 40 seconds it timed out and the session ran without the tools (#66). Downloading the 2.8 MB macOS program from the real release took about 2 seconds, logged in. | Probe |
+| When the tool server's launcher gives up and exits, Claude Code takes the closed connection for a server of an older protocol and starts it once more. The second launcher finds the failure note and gives up at once. | Probe |
+| A launcher stopped at the tool server's timeout leaves its `curl` running, and `curl` finishes writing `.part.<pid>` in the cache (#67). | Probe |
+| In a logged-out session, a tool server that fails to connect is written to `mcp-needs-auth-cache.json` in the config folder, and later sessions skip it for 15 minutes, even once the program is in place. Three logged-in end-to-end runs whose server failed left no entry. A logged-out probe has to delete the file before each session. | Probe |
+| The program Go built from the installed plugin's source on macOS arm64 had the same SHA-256 as the released file. | Probe |
 | `bin/` in a plugin is on the PATH of Claude's shell tool, not of hook commands. Hooks and the tool server both get `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA` and `CLAUDE_PROJECT_DIR`. | Docs, probe |
 | macOS runs `#!/bin/sh` scripts with bash 3.2. | Probe |
 | macOS 27 has its own `sha256sum`, in `/sbin`. With `-c` it reads the list of checksums from a pipe only when given `-` as the file; without it, it prints its usage and checks nothing. GNU `sha256sum` and `shasum` read `-` the same way. The launcher hashes a file without `-c`, so either works for it. | Probe |
@@ -111,6 +121,8 @@ The launcher is POSIX sh. Its tests run it under `dash` and under `bash` 3.2, wh
 
 Builds are reproducible: `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `-ldflags "-s -w -buildid="`, and a pinned toolchain in `go.mod`. The `toolchain` line is only a minimum, so release builds set `GOTOOLCHAIN` to it. They also override every setting of the caller's that changes the bytes: `GOFLAGS` and the go env file (`GOENV=off`, because an empty `GOFLAGS` falls back to that file), `GOEXPERIMENT`, and the `GOAMD64` and `GOARM64` levels. Tests build the four binaries again on a stand-in for another machine (another folder, home, user, `GOPATH` and build cache, a dirty git tree, and each of those settings set to change the bytes) and require the same checksums. A release works like this. `make release-prep VERSION=x.y.z` checks the version, bumps it in `VERSION` and in `plugin.json`, which a test keeps equal, builds the four binaries and writes `checksums.txt` in the format `sha256sum -c` and `shasum -a 256 -c` read. If any step fails, it puts the three files back. That commit is tagged. The release workflow runs `make release-verify`, which checks that the tag names `VERSION`, rebuilds from the tag and fails unless its checksums equal the committed ones. Only then does it upload the binaries and `checksums.txt`. A reviewer can therefore check that a downloaded binary is the source they read.
 
+Until the repository is public, its release files are a 404 for anyone who is not logged in, so the download has only been tried against a local stand-in for GitHub Releases (#12). It is tried for real once the repository is public (#68).
+
 Targets: `darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`.
 
 ## The ledger file
@@ -203,7 +215,7 @@ The program reads at most 4 MiB of an event. It refuses an event that is longer,
 
 There is no tool that lifts a block.
 
-The server is marked `alwaysLoad` in the plugin's `.mcp.json`, so the five descriptions are in Claude's context from the start of each session and Claude calls a tool without looking it up. The session waits for the server at startup, for at most the 5-second connect timeout. The program starts in milliseconds; a launcher that downloads the program on first use has to fit in that time, or the tools load late. The session-start brief still names the tools and says when to use them.
+The server is marked `alwaysLoad` in the plugin's `.mcp.json`, so the five descriptions are in Claude's context from the start of each session and Claude calls a tool without looking it up. The session waits for the server at startup, for at most its 30-second connect timeout. The program starts in milliseconds; a first run that downloads or builds the program has to fit in that time, or that session runs without the tools (#66). The session-start brief still names the tools and says when to use them.
 
 The input schemas and descriptions are in `internal/tools/catalog.go`. No schema allows a property it does not list. `recall` and `audit` are marked read-only. Every tool is marked as neither destructive nor reaching outside the project, because both hints default to true in MCP: an ended learning stays in the ledger, and the ledger is in git.
 
@@ -329,6 +341,8 @@ GitHub Actions, using only actions published by GitHub and pinned to commit hash
 ## Known limits
 
 - A first run with no network and no Go leaves the plugin inactive. The launcher tries again 10 minutes later.
+- While the repository is private, the download fails for everyone, and only a machine with Go gets the program.
+- A first download that takes longer than 30 seconds leaves that session without the tools (#66).
 - A squash-merged branch cannot be proven merged; the plugin asks.
 - Guards match text. A command built at run time, or hidden inside a script file, is not caught.
 - High-entropy detection will sometimes refuse a harmless hash. The message says how to restate it.
