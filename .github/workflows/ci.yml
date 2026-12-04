@@ -26,7 +26,8 @@ env:
 
 defaults:
   run:
-    # bash, not sh: GitHub then runs it with -e and -o pipefail.
+    # Naming bash makes GitHub run it with -e and -o pipefail. A job's own
+    # defaults replace these rather than add to them, so they repeat it.
     shell: bash
 
 jobs:
@@ -40,6 +41,7 @@ jobs:
     timeout-minutes: 10
     defaults:
       run:
+        shell: bash
         working-directory: solution
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
