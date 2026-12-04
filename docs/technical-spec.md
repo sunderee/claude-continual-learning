@@ -27,6 +27,7 @@ Checked on Claude Code 2.1.336, macOS. "Probe" means one or two headless session
 | On macOS, Go 1.27.4's `os.Root.OpenFile` with `O_CREATE` sometimes fails with "no such file or directory" while another process creates the same file (277 of 6,000 concurrent opens). `os.OpenFile` on the full path never failed. A second try opens the file. | Probe |
 | Claude Code 2.1.336 first asks the tool server for `server/discover`, from MCP 2026-07-28. On "method not found" it falls back to `initialize` with protocol version 2025-11-25. A tool call's `params` carry `_meta` with `claudecode/toolUseId` and a `progressToken`. | Recorded |
 | Claude Code sets `CLAUDE_PROJECT_DIR` for the tool server, so its errors reach the project's `errors.log`. | Docs, e2e test |
+| With `--output-format stream-json --verbose`, each hook that ran is reported in a `system` line of subtype `hook_response`, with what it printed; for `SessionStart` these come before the `init` line. A call denied by a hook or for want of permission is listed in the result's `permission_denials`, and its reason is the text of the call's `tool_result`. A project's own `SessionStart` hook runs in `-p` with `--setting-sources project,local`. | Probe |
 
 ## Architecture
 
@@ -295,12 +296,20 @@ Tests are written before the code they cover. Every issue names its positive, ne
 | Tool server | The MCP protocol handling and each tool | Requests written to the server over in-process pipes, the requests Claude Code sent in a real session replayed, and one run of the built binary over real stdio |
 | Launcher | Download, checksum, fallback | The script run under `dash` and `bash` against a local HTTP server; wrong checksum, missing tool and offline cases |
 | Adversarial | Secrets, guard evasion, tampering, hostile ledger | Corpora kept as test data: secret formats and disguises, command variants, attempts to edit the ledger through other tools, oversized and malformed ledgers, concurrent writers |
-| End to end | The scenarios in the product spec | A Go test driver that runs real `claude -p` sessions the way `try-plugin` does, several sessions per scenario in one temporary project, each scenario repeated; asserts on the ledger, on the denials Claude Code reports and on the answer |
+| End to end | The scenarios in the product spec | A Go test driver that runs real `claude -p` sessions the way `try-plugin` does, several sessions per scenario in one temporary project, each scenario repeated; asserts on the ledger, on the denials Claude Code reports and on the answer, prints a pass rate per scenario, and keeps the project and logs of each failed run |
 | Evals | The plugin changes outcomes | `claude plugin eval` cases with its with-and-without comparison |
 
 Unit, fuzz, contract, integration, launcher and adversarial tests run in CI on every push. End-to-end tests and evals need a Claude login and use real model calls, so they run locally before each release.
 
-Two rules for the end-to-end driver, learned from the probe: the test project must live outside any Claude scratchpad or its `CLAUDE.md` is not loaded, and the child process must not inherit the parent session's environment markers.
+Rules for the end-to-end driver, learned from probes:
+
+- The test project must live outside any Claude scratchpad, or its `CLAUDE.md` is not loaded.
+- No folder above the project may hold a `CLAUDE.md`, because Claude Code finds one by walking up. The driver checks both before the first session.
+- The child process must not inherit the parent session's environment markers.
+- Before a scenario's own checks, every session is checked: the plugin's tool server connected, one of its hooks ran, and the session did not end in an error. A run also fails if the program wrote to `errors.log`.
+- A scenario built to fail runs with the suite and must fail every run, for the reason it checks, so the driver cannot pass vacuously.
+
+The stream parser the driver uses has its own tests, on a recorded stream, and these run in CI.
 
 ## CI and releases
 

@@ -111,7 +111,7 @@ fuzz:
 
 # Runs real Claude Code sessions: needs a Claude login and makes model calls.
 e2e:
-	$(GO) test -tags e2e -count=1 -v ./e2e/...
+	$(GO) test -tags e2e -count=1 -timeout 60m -v ./e2e/...
 
 # Records the hook events of real Claude Code sessions into
 # internal/hook/testdata/payloads, then checks them: needs a Claude login and

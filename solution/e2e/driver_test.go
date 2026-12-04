@@ -1,0 +1,425 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// The model every session uses, and how long one session may take.
+const (
+	model          = "sonnet"
+	sessionTimeout = 5 * time.Minute
+)
+
+// serverName is how Claude Code names the plugin's tool server.
+const serverName = "plugin:continual-learning:learnings"
+
+// Set up once by TestMain.
+var (
+	claudePath string
+	plugins    = map[bool]string{} // a copy of the plugin, by whether it has its hooks
+)
+
+// TestMain builds the plugin once, runs the scenarios and prints each
+// scenario's pass rate.
+func TestMain(m *testing.M) {
+	os.Exit(runMain(m))
+}
+
+func runMain(m *testing.M) int {
+	var err error
+	if claudePath, err = exec.LookPath("claude"); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e: claude is not on the PATH")
+		return 1
+	}
+	if err := checkTempDir(); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e:", err)
+		return 1
+	}
+	root, err := os.MkdirTemp("", "continual-learning-e2e-plugins-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "e2e:", err)
+		return 1
+	}
+	defer os.RemoveAll(root)
+	for _, hooks := range []bool{true, false} {
+		dir, err := makePlugin(root, hooks)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "e2e:", err)
+			return 1
+		}
+		plugins[hooks] = dir
+	}
+
+	// --plugin-dir makes an empty data folder for the plugin; remove it
+	// afterwards unless it was there before.
+	inline := ""
+	if home, err := os.UserHomeDir(); err == nil {
+		inline = filepath.Join(home, ".claude", "plugins", "data", "continual-learning-inline")
+		if _, err := os.Stat(inline); err == nil {
+			inline = ""
+		}
+	}
+
+	code := m.Run()
+	if inline != "" {
+		_ = os.Remove(inline)
+	}
+	printRates(os.Stdout)
+	return code
+}
+
+// checkTempDir checks that a project in the temporary folder loads its own
+// instruction files and no others: Claude Code ignores a CLAUDE.md inside a
+// session's scratchpad, and loads one in any folder above the project.
+func checkTempDir() error {
+	dir, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		return err
+	}
+	if strings.Contains(dir, string(filepath.Separator)+"scratchpad") {
+		return fmt.Errorf("the temporary folder %s looks like a Claude session's scratchpad, where Claude Code does not load a project's CLAUDE.md; set TMPDIR to another folder", dir)
+	}
+	for d := dir; ; d = filepath.Dir(d) {
+		for _, name := range []string{"CLAUDE.md", "CLAUDE.local.md"} {
+			if _, err := os.Stat(filepath.Join(d, name)); err == nil {
+				return fmt.Errorf("%s would load in every test session; set TMPDIR to a folder with no CLAUDE.md above it", filepath.Join(d, name))
+			}
+		}
+		if filepath.Dir(d) == d {
+			return nil
+		}
+	}
+}
+
+// makePlugin makes a copy of the plugin in root, with the program built in
+// at bin/continual-learning, where the launcher will be, and with its hooks
+// only if hooks is true.
+func makePlugin(root string, hooks bool) (string, error) {
+	dir := filepath.Join(root, "plugin")
+	files := []string{".claude-plugin/plugin.json", ".mcp.json"}
+	if hooks {
+		files = append(files, "hooks/hooks.json")
+	} else {
+		dir += "-without-hooks"
+	}
+	for _, name := range files {
+		data, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(name)))
+		if err != nil {
+			return "", err
+		}
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return "", err
+		}
+	}
+	build := exec.CommandContext(context.Background(), "go", "build", "-o", filepath.Join(dir, "bin", "continual-learning"), "../cmd/continual-learning")
+	if out, err := build.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build: %w\n%s", err, out)
+	}
+	return dir, nil
+}
+
+// A scenario runs sessions in order in one fresh project and checks what
+// happened. It runs several times, because Claude does not answer the same
+// way every time, and passes when enough of the runs pass.
+type scenario struct {
+	name    string
+	repeat  int  // how many times it runs; 3 when zero
+	need    int  // how many runs must pass; all of them when zero
+	noHooks bool // load the plugin without its hooks, as a control
+	play    func(r *run)
+}
+
+func (s scenario) runs() int   { return cmp.Or(s.repeat, 3) }
+func (s scenario) needed() int { return cmp.Or(s.need, s.runs()) }
+
+// A run is one play of a scenario. Its methods report failures the way
+// testing.T does, but a failure fails only the run.
+type run struct {
+	t        *testing.T
+	scenario scenario
+	n        int    // which run of the scenario, from 1
+	dir      string // holds the project and the session logs
+	project  string
+	sessions int
+	failures []string
+}
+
+// stop ends a run at a fatalf.
+type stop struct{}
+
+func (r *run) errorf(format string, args ...any) {
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
+}
+
+func (r *run) fatalf(format string, args ...any) {
+	r.errorf(format, args...)
+	panic(stop{})
+}
+
+// writeFile writes a file in the project.
+func (r *run) writeFile(name, content string) {
+	path := filepath.Join(r.project, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		r.fatalf("%v", err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		r.fatalf("%v", err)
+	}
+}
+
+// ledger returns the project's LEARNINGS.md, or "" if there is none.
+func (r *run) ledger() string {
+	data, err := os.ReadFile(filepath.Join(r.project, "LEARNINGS.md"))
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		r.fatalf("%v", err)
+	}
+	return string(data)
+}
+
+// session runs one headless session in the project, the way ./try-plugin
+// starts Claude, and returns what it reported. A session that could not
+// run, or ran without the plugin, ends the run.
+func (r *run) session(prompt string) *report {
+	r.sessions++
+	base := filepath.Join(r.dir, "logs", fmt.Sprintf("session-%d", r.sessions))
+	debugLog := base + ".debug.log"
+	if err := os.WriteFile(base+".prompt.txt", []byte(prompt+"\n"), 0o600); err != nil {
+		r.fatalf("%v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(r.t.Context(), sessionTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, claudePath,
+		"--setting-sources", "project,local",
+		"--plugin-dir", plugins[!r.scenario.noHooks],
+		"--model", model,
+		"--output-format", "stream-json", "--verbose",
+		"--no-session-persistence",
+		"--debug-file", debugLog,
+		"-p", prompt)
+	cmd.Dir = r.project
+	cmd.Env = childEnv()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	runErr := cmd.Run()
+	if err := os.WriteFile(base+".jsonl", stdout.Bytes(), 0o600); err != nil {
+		r.fatalf("%v", err)
+	}
+	if runErr != nil {
+		r.fatalf("session %d: claude: %v\n%s", r.sessions, runErr, stderr.Bytes())
+	}
+
+	rep, err := parseStream(&stdout)
+	if err != nil {
+		r.fatalf("session %d: %v", r.sessions, err)
+	}
+	debug, err := os.ReadFile(debugLog)
+	if err != nil {
+		r.fatalf("session %d: no debug log: %v", r.sessions, err)
+	}
+	switch {
+	case bytes.Contains(debug, []byte("session's scratchpad")):
+		r.fatalf("session %d: Claude Code took the project for a scratchpad and skipped its instruction files", r.sessions)
+	case rep.servers[serverName] != "connected":
+		r.fatalf("session %d: the plugin's tool server is %q, not connected", r.sessions, rep.servers[serverName])
+	case !r.scenario.noHooks && !bytes.Contains(debug, []byte("(plugin continual-learning@inline) finished with status 0")):
+		r.fatalf("session %d: no hook of the plugin ran", r.sessions)
+	case rep.isError:
+		r.fatalf("session %d ended in an error (%s): %s", r.sessions, rep.subtype, rep.answer)
+	}
+	noteVersion(rep.version)
+	r.t.Logf("%s: run %d, session %d answered %q", r.scenario.name, r.n, r.sessions, clip(rep.answer))
+	return rep
+}
+
+func clip(s string) string {
+	const limit = 200
+	if len(s) <= limit {
+		return s
+	}
+	return s[:limit] + "…"
+}
+
+// A runResult is how one run ended. A failed run keeps its folder, with the
+// project and each session's prompt, stream and debug log.
+type runResult struct {
+	passed   bool
+	failures []string
+	dir      string
+}
+
+// discard removes the folder a failed run kept.
+func (res runResult) discard(t *testing.T) {
+	t.Helper()
+	if err := os.RemoveAll(res.dir); err != nil {
+		t.Error(err)
+	}
+}
+
+// play runs the scenario as many times as it says and returns how each run
+// ended.
+func play(t *testing.T, s scenario) []runResult {
+	t.Helper()
+	var results []runResult
+	for n := 1; n <= s.runs(); n++ {
+		r := newRun(t, s, n)
+		r.do()
+		r.checkErrorLog()
+		res := runResult{passed: len(r.failures) == 0, failures: r.failures, dir: r.dir}
+		if res.passed {
+			res.discard(t)
+		}
+		results = append(results, res)
+	}
+	return results
+}
+
+func newRun(t *testing.T, s scenario, n int) *run {
+	t.Helper()
+	// Not t.TempDir: a failed run's folder must outlive the test.
+	dir, err := os.MkdirTemp("", "continual-learning-e2e-") //nolint:usetesting // see above
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		t.Fatal(err)
+	}
+	r := &run{t: t, scenario: s, n: n, dir: dir, project: filepath.Join(dir, "project")}
+	for _, d := range []string{r.project, filepath.Join(dir, "logs")} {
+		if err := os.Mkdir(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"config", "user.name", "E2E Tester"}} {
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = r.project
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	return r
+}
+
+// do plays the scenario once; a fatalf ends it early.
+func (r *run) do() {
+	defer func() {
+		if v := recover(); v != nil {
+			if _, ok := v.(stop); !ok {
+				panic(v)
+			}
+		}
+	}()
+	r.scenario.play(r)
+}
+
+// checkErrorLog fails the run if the program logged an error in the
+// project: no scenario expects one yet.
+func (r *run) checkErrorLog() {
+	data, err := os.ReadFile(filepath.Join(r.project, ".claude", "continual-learning", "errors.log"))
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		r.errorf("%v", err)
+		return
+	}
+	r.errorf("the program logged errors:\n%s", data)
+}
+
+// check plays the scenario and fails the test when fewer runs pass than it
+// needs. It logs why each failed run failed and where its files are kept.
+func check(t *testing.T, s scenario) {
+	t.Helper()
+	results := play(t, s)
+	passed := note(s, results, false)
+	for i, res := range results {
+		if !res.passed {
+			t.Logf("run %d failed:\n  %s\nits project and logs are kept in %s", i+1, strings.Join(res.failures, "\n  "), res.dir)
+		}
+	}
+	if passed < s.needed() {
+		t.Errorf("%d of %d runs passed; %d must", passed, s.runs(), s.needed())
+	}
+}
+
+// rate is one line of the summary TestMain prints.
+type rate struct {
+	name        string
+	passed      int
+	runs        int
+	need        int
+	builtToFail bool
+}
+
+var (
+	ratesMu sync.Mutex
+	rates   []rate
+	version string // of Claude Code, as the first session reported it
+)
+
+// note records the scenario's pass rate for the summary and returns how
+// many runs passed.
+func note(s scenario, results []runResult, builtToFail bool) int {
+	passed := 0
+	for _, res := range results {
+		if res.passed {
+			passed++
+		}
+	}
+	ratesMu.Lock()
+	defer ratesMu.Unlock()
+	rates = append(rates, rate{name: s.name, passed: passed, runs: len(results), need: s.needed(), builtToFail: builtToFail})
+	return passed
+}
+
+func noteVersion(v string) {
+	ratesMu.Lock()
+	defer ratesMu.Unlock()
+	version = cmp.Or(version, v)
+}
+
+func printRates(w io.Writer) {
+	ratesMu.Lock()
+	defer ratesMu.Unlock()
+	if len(rates) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "\nPass rates with Claude Code %s and the %s model:\n", cmp.Or(version, "(unknown)"), model)
+	for _, r := range rates {
+		percent := 0
+		if r.runs > 0 {
+			percent = 100 * r.passed / r.runs
+		}
+		verdict := fmt.Sprintf("needs %d", r.need)
+		ok := r.passed >= r.need
+		if r.builtToFail {
+			verdict, ok = "built to fail", r.passed == 0
+		}
+		status := "ok"
+		if !ok {
+			status = "FAILED"
+		}
+		fmt.Fprintf(w, "  %-58s %d/%d %4d%%  %s: %s\n", r.name, r.passed, r.runs, percent, verdict, status)
+	}
+}
