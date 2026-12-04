@@ -21,6 +21,7 @@ Checked on Claude Code 2.1.336, macOS. "Probe" means one or two headless session
 | `bin/` in a plugin is on the PATH of Claude's shell tool, not of hook commands. Hooks get `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA`. | Docs, probe |
 | The transcript file format is internal and changes between versions. We never read it. | Docs |
 | A stand-in Go binary is about 3 MB per platform, rebuilds to identical bytes, and answers in about 20 ms. | Probe |
+| A third-party plugin name cannot start with `claude-`, `anthropic-`, `anthropics-` or `cc-plugin-`: `claude plugin validate` rejects it. A marketplace name and a plugin's `displayName` may contain "Claude". | Docs, `claude plugin validate` |
 
 ## Architecture
 
@@ -45,11 +46,11 @@ solution/
   .claude-plugin/plugin.json
   .mcp.json                         the tool server: launcher, role mcp
   hooks/hooks.json                  every hook: launcher, role hook
-  bin/claude-continual-learning     the launcher (POSIX sh)
+  bin/continual-learning            the launcher (POSIX sh)
   VERSION                           the release the launcher fetches
   checksums.txt                     SHA-256 of that release's four binaries
-  go.mod, go.sum
-  cmd/claude-continual-learning/    main package
+  go.mod                            no require lines, so no go.sum
+  cmd/continual-learning/           main package
   internal/
     ledger/      file format, parser, renderer, store
     scrub/       secret checks
@@ -81,7 +82,7 @@ The official MCP Go SDK was considered and rejected on 4 December 2026. Version 
 
 Development tools are not dependencies of the program and never enter its `go.mod`: `gopls`, `golangci-lint`, `staticcheck`, `govulncheck`.
 
-The repository is licensed under the GNU Affero General Public License, version 3.
+The repository is licensed under the GNU Affero General Public License, version 3 or any later version (`AGPL-3.0-or-later`).
 
 ## Distribution and the launcher
 
@@ -89,9 +90,9 @@ The decision: release binaries come from GitHub Releases, and a machine with Go 
 
 On each call the launcher:
 
-1. Uses the binary named by `CLAUDE_CONTINUAL_LEARNING_BIN` if that is set. Development and tests use this.
+1. Uses the binary named by `CONTINUAL_LEARNING_BIN` if that is set. Development and tests use this.
 2. Otherwise looks for the binary of `VERSION` in the cache: `${CLAUDE_PLUGIN_DATA}/bin/<version>/`, or `.cache/` inside the plugin folder when that variable is unset.
-3. If it is missing, downloads `claude-continual-learning_<os>_<arch>` for that version from the repository's GitHub Releases with `curl` or `wget`, verifies its SHA-256 against `checksums.txt`, and moves it into place atomically.
+3. If it is missing, downloads `continual-learning_<os>_<arch>` for that version from the repository's GitHub Releases with `curl` or `wget`, verifies its SHA-256 against `checksums.txt`, and moves it into place atomically.
 4. If the download fails and `go` is on the PATH, builds from the source in the plugin folder.
 5. If nothing works, prints one line saying why and exits 0. The session carries on without the plugin, and the session-start message says it is inactive and points at the README.
 
@@ -148,7 +149,7 @@ The exact grammar is fixed by the parser's tests in the ledger issue.
 
 ## Local state
 
-`.claude/claude-continual-learning/` holds what should not be committed. The folder contains a `.gitignore` with a single `*`, so it ignores itself and the project's own `.gitignore` is not touched.
+`.claude/continual-learning/` holds what should not be committed. The folder contains a `.gitignore` with a single `*`, so it ignores itself and the project's own `.gitignore` is not touched.
 
 | File | Holds |
 |---|---|
@@ -302,6 +303,10 @@ GitHub Actions, using only actions published by GitHub and pinned to commit hash
 - High-entropy detection will sometimes refuse a harmless hash. The message says how to restate it.
 - Two branches that both append learnings will conflict in `LEARNINGS.md` at the same place. The conflict is plain text and resolves by keeping both.
 
+## Naming
+
+The product is called Claude Continual Learning, and the repository keeps the name `claude-continual-learning`. Everything else is named `continual-learning`, because Claude Code refuses plugin names that start with `claude-`: the plugin, the command the person types, the launcher, the release binaries, the local state folder and the `CONTINUAL_LEARNING_BIN` override. Its tools reach Claude as `mcp__plugin_continual-learning_learnings__<tool>`. The marketplace is named `sunderee`, so the plugin installs as `continual-learning@sunderee`.
+
 ## Assumptions to confirm
 
-The product specification lists the open ones. One more belongs here: the command the person types is `claude-continual-learning`, the same as the plugin.
+The product specification lists the open ones.
