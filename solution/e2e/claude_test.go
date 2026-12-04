@@ -9,11 +9,6 @@ import (
 	"testing"
 )
 
-// recallTool is the name Claude Code gives the recall tool of the plugin's
-// tool server. The recording plugin has the real plugin's name and server
-// name, so the recorded name is the real one.
-const recallTool = "mcp__plugin_continual-learning_learnings__recall"
-
 // childEnv is this process's environment without the markers of a parent
 // Claude Code session, which would change how the child behaves, plus the
 // settings ./try-plugin uses.

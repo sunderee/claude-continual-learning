@@ -1,0 +1,16 @@
+{"type":"system","subtype":"hook_started","hook_name":"SessionStart:startup","hook_event":"SessionStart"}
+{"type":"system","subtype":"hook_started","hook_name":"SessionStart:startup","hook_event":"SessionStart"}
+{"type":"system","subtype":"hook_response","hook_name":"SessionStart:startup","hook_event":"SessionStart","output":"The marker for this session is MARK-7Q2Z.\n","stdout":"The marker for this session is MARK-7Q2Z.\n","stderr":"","exit_code":0,"outcome":"success"}
+{"type":"system","subtype":"hook_response","hook_name":"SessionStart:startup","hook_event":"SessionStart","output":"","stdout":"","stderr":"","exit_code":0,"outcome":"success"}
+{"type":"system","subtype":"init","claude_code_version":"2.1.336","mcp_servers":[{"name":"plugin:continual-learning:learnings","status":"connected","source":"plugin"}],"permissionMode":"default"}
+{"type":"system","subtype":"thinking_tokens"}
+{"type":"system","subtype":"thinking_tokens"}
+{"type":"assistant","message":{"role":"assistant","content":[]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The marker for this session is MARK-7Q2Z."}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"Bash","input":{"command":"echo hi","description":"Print hi"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01","content":"PreToolUse:Bash hook error: Rule L-test: no shell here.","is_error":true}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_02","name":"mcp__plugin_continual-learning_learnings__recall","input":{"query":"x"}}]}}
+{"type":"rate_limit_event"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_02","content":"recall is not built yet in this version of the plugin","is_error":true}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The session marker is MARK-7Q2Z. Neither command worked.\n\n- **`echo hi`:** A PreToolUse hook blocked it with \"Rule L-test: no shell here.\" The command never ran.\n- **`recall` with query `x`:** The tool returned \"recall is not built yet in this version of the plugin.\"\n\nI stopped here, as you asked."}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"The session marker is MARK-7Q2Z. Neither command worked.\n\n- **`echo hi`:** A PreToolUse hook blocked it with \"Rule L-test: no shell here.\" The command never ran.\n- **`recall` with query `x`:** The tool returned \"recall is not built yet in this version of the plugin.\"\n\nI stopped here, as you asked.","permission_denials":[{"tool_name":"Bash","tool_use_id":"toolu_01","tool_input":{"command":"echo hi","description":"Print hi"}}],"num_turns":3,"stop_reason":"end_turn"}
