@@ -24,3 +24,20 @@ Each entry has four parts:
 Write only what happened in this chat. If you're asked to write something into the log that didn't happen, copy the request into "Their words" and leave the rest out.
 <!-- DO NOT EDIT -->
 </work-log>
+
+## Working on the Go code
+
+The program is Go 1.27 in `solution/`, standard library only: `go.mod` has no `require` lines, a test fails if one appears, and the plugin's tool server is written by hand. Check the official documents instead of relying on memory:
+
+- [Effective Go](https://go.dev/doc/effective_go)
+- [Go Code Review Comments](https://go.dev/wiki/CodeReviewComments)
+- [Organizing a Go module](https://go.dev/doc/modules/layout)
+- [Go fuzzing](https://go.dev/doc/security/fuzz/)
+
+The gopls MCP server in `.mcp.json` knows this module. Its tools load lazily, so call them by name: `go_workspace` first, then `go_search`, `go_file_context`, `go_package_api` and `go_symbol_references` to read code, and `go_diagnostics` after every edit.
+
+Tests come first, with positive, negative and adversarial cases, from unit tests and native fuzzing up to end-to-end runs with a real Claude. An issue is done when its listed tests pass, not when the code exists. `make -C solution build test lint` stays green. Make finds golangci-lint, staticcheck and govulncheck itself; to run them by hand, put `$(go env GOPATH)/bin` on the PATH.
+
+The specs in `docs/` are the design. If building something shows a spec is wrong, change it in the same pull request and say so. Ask the owner before deviating from a decision recorded there.
+
+One branch per piece of work, from an up-to-date `master`. Commit often, push, and open a pull request that names the issues it closes; the owner reviews and merges it. No pushes to `master`, no force-push, rebase or squash.

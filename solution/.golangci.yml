@@ -1,0 +1,60 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - depguard
+    - errchkjson
+    - errname
+    - errorlint
+    - fatcontext
+    - gocritic
+    - gomoddirectives
+    - gosec
+    - intrange
+    - misspell
+    - modernize
+    - nilerr
+    - noctx
+    - nolintlint
+    - predeclared
+    - revive
+    - sloglint
+    - thelper
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - usetesting
+  settings:
+    depguard:
+      rules:
+        # The program uses the standard library only: docs/technical-spec.md, "Dependencies".
+        standard-library-only:
+          list-mode: strict
+          files:
+            - $all
+          allow:
+            - $gostd
+            - github.com/sunderee/claude-continual-learning/solution
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        - shadow
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # Tests start the go tool and the built binary with paths from t.TempDir.
+      - path: _test\.go
+        linters:
+          - gosec
+        text: G204
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
