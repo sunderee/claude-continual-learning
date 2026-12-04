@@ -519,3 +519,58 @@ func TestReleaseVerify(t *testing.T) {
 		refuse(t, dir, "checksums.txt", "TAG="+tag)
 	})
 }
+
+// workflowsDir holds the repository's GitHub Actions workflows.
+const workflowsDir = "../.github/workflows"
+
+// pinnedAction is a uses: line that names an action published by GitHub at
+// a full commit hash, with the version it stands for.
+var pinnedAction = regexp.MustCompile(`\A\s*(- )?uses: actions/[a-z0-9-]+@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+\z`)
+
+// TestWorkflowsPinActions: docs/technical-spec.md, "CI and releases", allows
+// only actions published by GitHub, pinned to commit hashes.
+func TestWorkflowsPinActions(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob(filepath.Join(workflowsDir, "*.yml"))
+	if err != nil || len(files) < 2 {
+		t.Fatalf("found workflows %q (error %v), want ci.yml and release.yml at least", files, err)
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for n, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, "uses:") && !pinnedAction.MatchString(line) {
+				t.Errorf("%s:%d: %q is not an action of GitHub's pinned to a commit hash", file, n+1, strings.TrimSpace(line))
+			}
+		}
+	}
+}
+
+// TestReleaseWorkflow: the release workflow runs on v* tags, with no
+// permission it does not need, and publishes only after release-verify.
+func TestReleaseWorkflow(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join(workflowsDir, "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{
+		"\non:\n  push:\n    tags: ['v*']\n",
+		"\npermissions: {}\n",
+		"        run: make release-verify\n",
+	} {
+		if strings.Count(text, want) != 1 {
+			t.Errorf("release.yml does not hold %q once", want)
+		}
+	}
+	verify, publish := strings.Index(text, "make release-verify"), strings.Index(text, "gh release create")
+	if verify < 0 || publish < 0 || publish < verify {
+		t.Errorf("gh release create (at %d) must come after make release-verify (at %d)", publish, verify)
+	}
+	if n := strings.Count(text, "contents: write"); n != 1 {
+		t.Errorf("release.yml asks for contents: write %d times, want once, for the release job", n)
+	}
+}

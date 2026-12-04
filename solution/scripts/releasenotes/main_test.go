@@ -13,6 +13,7 @@ const closed = `[
 {"closedAt":"2026-12-20T10:00:00Z","milestone":{"number":2,"title":"M1 Ledger and secrets","description":"","dueOn":null},"number":13,"stateReason":"COMPLETED","title":"Ledger format: parser and canonical renderer for LEARNINGS.md"},
 {"closedAt":"2026-12-19T10:00:00Z","milestone":null,"number":70,"stateReason":"COMPLETED","title":"Fix a typo in the README"},
 {"closedAt":"2026-12-18T10:00:00Z","milestone":{"number":1,"title":"M0 Foundations","description":"x","dueOn":null},"number":12,"stateReason":"COMPLETED","title":"Spike: install from the marketplace end to end"},
+{"closedAt":"2026-12-17T11:00:00Z","milestone":null,"number":71,"stateReason":"DUPLICATE","title":"Same as the typo"},
 {"closedAt":"2026-12-17T10:00:00Z","milestone":{"number":1,"title":"M0 Foundations","description":"x","dueOn":null},"number":66,"stateReason":"NOT_PLANNED","title":"Ship a Windows build"},
 {"closedAt":"2026-12-05T10:00:00Z","milestone":{"number":1,"title":"M0 Foundations","description":"x","dueOn":null},"number":10,"stateReason":"COMPLETED","title":"Launcher: fetch the binary from GitHub Releases"},
 {"closedAt":"2026-12-04T10:00:00Z","milestone":{"number":1,"title":"M0 Foundations","description":"x","dueOn":null},"number":1,"stateReason":"COMPLETED","title":"Repository layout"}
@@ -96,6 +97,9 @@ func TestNotesRefuse(t *testing.T) {
 		{"an issue with no number", `[{"title":"x","closedAt":"2026-12-04T10:00:00Z"}]`, []string{"-version", "0.1.0"}},
 		{"an issue with no time it closed", `[{"number":1,"title":"x"}]`, []string{"-version", "0.1.0"}},
 		{"a title over two lines", `[{"number":1,"title":"x\ny","closedAt":"2026-12-04T10:00:00Z"}]`, []string{"-version", "0.1.0"}},
+		{"an empty title", `[{"number":1,"title":" ","closedAt":"2026-12-04T10:00:00Z"}]`, []string{"-version", "0.1.0"}},
+		{"a milestone title over two lines", `[{"number":1,"title":"x","closedAt":"2026-12-04T10:00:00Z","milestone":{"number":1,"title":"M0\r\n## Injected"}}]`, []string{"-version", "0.1.0"}},
+		{"an unknown flag", closed, []string{"-version", "0.1.0", "-draft"}},
 		{"an argument left over", closed, []string{"-version", "0.1.0", "extra"}},
 	}
 	for _, tt := range tests {
@@ -106,4 +110,30 @@ func TestNotesRefuse(t *testing.T) {
 			}
 		})
 	}
+}
+
+// FuzzNotes: whatever the input, the program writes notes and nothing on
+// stderr, or a reason and nothing on stdout, and every line of the notes
+// that lists an issue is one line.
+func FuzzNotes(f *testing.F) {
+	f.Add([]byte(closed), "")
+	f.Add([]byte(closed), "2026-12-18T10:00:00Z")
+	f.Add([]byte(`[{"number":1,"title":"x","closedAt":"2026-12-04T10:00:00Z","milestone":{"number":1,"title":"M0"}}]`), "")
+	f.Fuzz(func(t *testing.T, input []byte, since string) {
+		out, stderr, code := runNotes(t, string(input), "-version", "1.2.3", "-since", since)
+		if code == 0 {
+			if stderr != "" || !strings.HasPrefix(out, "Claude Continual Learning 1.2.3.\n") || !strings.HasSuffix(out, "\n") {
+				t.Fatalf("exit 0, stdout %q, stderr %q", out, stderr)
+			}
+			for line := range strings.Lines(out) {
+				if strings.ContainsRune(strings.TrimSuffix(line, "\n"), '\r') {
+					t.Fatalf("a line holds a carriage return: %q", line)
+				}
+			}
+			return
+		}
+		if out != "" || stderr == "" {
+			t.Fatalf("exit %d, stdout %q, stderr %q", code, out, stderr)
+		}
+	})
 }
