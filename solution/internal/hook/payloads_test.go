@@ -43,7 +43,7 @@ var payloads = []struct {
 	{"session-end", "SessionEnd", "", ""},
 }
 
-func readPayload(t *testing.T, name string) []byte {
+func readPayload(t testing.TB, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(payloadDir, name+".json"))
 	if err != nil {

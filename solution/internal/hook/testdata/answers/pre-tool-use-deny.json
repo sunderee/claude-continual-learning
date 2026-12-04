@@ -1,0 +1,1 @@
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Rule L-k7q2m9: run \"make test\" before <commit> & push.\nSecond line\twith a tab, café and 🚀."}}
