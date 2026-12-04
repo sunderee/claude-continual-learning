@@ -1,0 +1,306 @@
+# Claude Continual Learning: technical specification
+
+Draft 1, 4 December 2026. Read the [product specification](product-spec.md) first; this document says how the plugin does what that one promises. Scenario numbers such as A2.1 refer to it.
+
+## Platform facts we build on
+
+Checked on Claude Code 2.1.336, macOS. "Probe" means one or two headless sessions with a throwaway plugin, so each is observed, not measured. "Docs" means the official Claude Code documentation.
+
+| Fact | Source |
+|---|---|
+| A `PreToolUse` hook that returns `permissionDecision: "deny"` stops the call in default and in bypass-permissions mode. Claude sees the reason text word for word. | Probe |
+| Context returned by a `PreToolUse` hook reaches Claude after the tool has run. Only a deny acts before the call. | Probe |
+| Hooks can add context at `SessionStart`, `UserPromptSubmit`, `PostToolUse` and `PostToolUseFailure`. Each field is capped at 10,000 characters. | Probe, docs |
+| A failing shell command fires `PostToolUseFailure` with the command and the error text. | Probe |
+| A `.claude/rules/*.md` file with `paths:` and a nested `CLAUDE.md` load only when a matching file is read. `InstructionsLoaded` reports which file loaded and why. | Probe |
+| A `Stop` hook can make Claude continue once; the second `Stop` carries `stop_hook_active: true`. | Probe |
+| A prompt-type hook runs from a plugin, but a "no" ends the whole turn. We do not use them. | Probe |
+| Tools from a plugin's MCP server are loaded lazily. Claude did not call ours from its description alone (0 of 2). With one instruction at session start it did (2 of 2). | Probe |
+| A `PreToolUse` hook that returns `allow` for our own tool removes the permission prompt. | Probe |
+| Installing from a marketplace copies only the plugin folder and runs no build step. `--plugin-dir` loads the folder in place. | Docs |
+| `bin/` in a plugin is on the PATH of Claude's shell tool, not of hook commands. Hooks get `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA`. | Docs, probe |
+| The transcript file format is internal and changes between versions. We never read it. | Docs |
+| A stand-in Go binary is about 3 MB per platform, rebuilds to identical bytes, and answers in about 20 ms. | Probe |
+
+## Architecture
+
+One Go program does all the work. It has three roles, chosen by its first argument.
+
+| Role | Started by | Lives for | Does |
+|---|---|---|---|
+| `hook` | Claude Code, once per hook event | Milliseconds | Reads the event as JSON on stdin, decides, answers on stdout |
+| `mcp` | Claude Code, at session start | The session | Serves the tools Claude calls to record, end and look up learnings |
+| Everything else | The person, in a terminal | One command | Lists, shows, ends, unblocks, checks health |
+
+Claude never writes the ledger. It calls a tool, and the program stamps the id, the date and the git user, checks for secrets and duplicates, and writes the file. A hook refuses direct edits to the ledger and the state folder.
+
+A POSIX shell launcher sits in front of the program. Hooks, the tool server and the person all go through it, so the program can be fetched on first use.
+
+## Repository layout
+
+The Go module lives inside `solution/`, because a marketplace install copies only that folder and the build-from-source fallback needs the source.
+
+```
+solution/
+  .claude-plugin/plugin.json
+  .mcp.json                         the tool server: launcher, role mcp
+  hooks/hooks.json                  every hook: launcher, role hook
+  bin/claude-continual-learning     the launcher (POSIX sh)
+  VERSION                           the release the launcher fetches
+  checksums.txt                     SHA-256 of that release's four binaries
+  go.mod, go.sum
+  cmd/claude-continual-learning/    main package
+  internal/
+    ledger/      file format, parser, renderer, store
+    scrub/       secret checks
+    scope/       path globs and task keywords
+    shellcmd/    splitting and normalising shell commands
+    until/       end conditions
+    stale/       missing paths and commands
+    guard/       reminder, breach, block
+    lesson/      failures and what then worked
+    instr/       reading and auditing instruction files
+    hook/        event decoding, dispatch, answers
+    tools/       the MCP tools (the only package that imports the SDK)
+    state/       the local state folder
+    gitx/        calls to git
+    cli/         commands for the person
+  e2e/           tests with a real Claude (build tag e2e)
+  evals/         cases for claude plugin eval
+docs/            these documents
+.github/workflows/
+```
+
+## Dependencies
+
+The program uses the Go standard library plus one module: the official MCP Go SDK, `github.com/modelcontextprotocol/go-sdk`, version 1.9.0 at the time of writing. Only `internal/tools` may import it. A test fails the build if any other direct dependency appears in `go.mod`.
+
+Measured on 4 December 2026: the SDK brings eight further modules into the build (`google/jsonschema-go`, `segmentio/asm`, `segmentio/encoding`, `yosida95/uritemplate`, and `golang.org/x/oauth2`, `sync`, `sys`, `time`) and raises the binary from about 3 MB to about 7.4 MB. The probe's hand-written server needed about 70 lines of standard library code. Keeping the SDK behind one package makes it cheap to swap either way.
+
+Development tools are not dependencies of the program and never enter its `go.mod`: `gopls`, `golangci-lint`, `staticcheck`, `govulncheck`.
+
+## Distribution and the launcher
+
+The decision: release binaries come from GitHub Releases, and a machine with Go can build from source instead.
+
+On each call the launcher:
+
+1. Uses the binary named by `CLAUDE_CONTINUAL_LEARNING_BIN` if that is set. Development and tests use this.
+2. Otherwise looks for the binary of `VERSION` in the cache: `${CLAUDE_PLUGIN_DATA}/bin/<version>/`, or `.cache/` inside the plugin folder when that variable is unset.
+3. If it is missing, downloads `claude-continual-learning_<os>_<arch>` for that version from the repository's GitHub Releases with `curl` or `wget`, verifies its SHA-256 against `checksums.txt`, and moves it into place atomically.
+4. If the download fails and `go` is on the PATH, builds from the source in the plugin folder.
+5. If nothing works, prints one line saying why and exits 0. The session carries on without the plugin, and the session-start message says it is inactive and points at the README.
+
+Builds are reproducible: `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `-ldflags "-s -w -buildid="`, and a pinned toolchain in `go.mod`. A release works like this. `make release-prep` builds the four binaries locally, writes `checksums.txt` and bumps `VERSION`. That commit is tagged. The release workflow rebuilds from the tag, refuses to publish unless its checksums equal the committed ones, and uploads the binaries. A reviewer can therefore check that a downloaded binary is the source they read.
+
+Targets: `darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`.
+
+## The ledger file
+
+`LEARNINGS.md` is Markdown with a strict, line-based layout. The program parses it and writes it back in one canonical form, so parsing and rendering round-trip to identical bytes.
+
+```markdown
+# Learnings
+
+Kept by Claude Continual Learning. You can edit this file; keep one field per line.
+
+## Active
+
+### L-k7q2m9 · rule
+Leave `src/web/pricing/` alone.
+
+- Why: The redesign branch rewrites it, so edits would conflict.
+- Said by: Ana
+- Recorded by: Sam
+- On: 2026-12-04
+- Applies to: paths `src/web/pricing/**`
+- Until: branch `redesign` is merged
+- Guard: remind
+- Refs: `src/web/pricing/`
+
+## Ended
+
+### L-b3x8tt · decision
+Use moment.js for dates.
+
+- Why: It was already in the project.
+- Said by: Sam
+- Recorded by: Sam
+- On: 2026-11-20
+- Ended: 2026-12-04, superseded by L-9d2f4c
+```
+
+Rules of the format:
+
+- An id is `L-` plus six characters drawn at random, so two branches cannot mint the same one.
+- `Applies to` is one of `everywhere`, `paths <globs>`, `commands <patterns>`, `tasks <keywords>`.
+- `Until` is one of `date <YYYY-MM-DD>`, `branch <name> is merged`, `tag <glob> exists`, `path <p> exists`, `path <p> is gone`, or free text in quotes for a condition only a person can confirm.
+- `Guard` is `remind` or `block since <date>`.
+- A statement and each field are single lines with a length cap and no control characters.
+- A line the parser cannot read is reported with its line number at session start. The entry it belongs to is skipped, the others still work, and the program refuses to rewrite the file until the line is fixed, so a hand edit is never lost.
+- The ended list keeps the 30 most recent entries. Git history has the rest.
+
+The exact grammar is fixed by the parser's tests in the ledger issue.
+
+## Local state
+
+`.claude/claude-continual-learning/` holds what should not be committed. The folder contains a `.gitignore` with a single `*`, so it ignores itself and the project's own `.gitignore` is not touched.
+
+| File | Holds |
+|---|---|
+| `state.json` | Breach counts per guard, delivery counts per learning, time of the last checks |
+| `sessions/<session id>.json` | Per-session flags: reminders already given, failures seen, learnings already delivered. Removed after 14 days. |
+| `errors.log` | The program's own errors, size-capped |
+
+Every write here passes the same secret check as the ledger.
+
+## Hooks
+
+All hooks are command hooks that call the launcher with the role `hook`.
+
+| Event | What the program does |
+|---|---|
+| `SessionStart` | Evaluates end conditions and staleness. Injects the brief: what the ledger is, the names of the tools, the active project-wide learnings that are not in an instruction file, and notices (rules that ended, lines that look stale, parse errors). Runs again after compaction. |
+| `UserPromptSubmit` | Injects learnings scoped to a task the prompt mentions. Sets a per-session flag when the prompt has cues of a decision or correction, and adds a one-line nudge to record it. Stores no prompt text. |
+| `PreToolUse` | Guards: stop once with the reminder, or block. Refuses direct edits to the ledger and state folder, and shell commands that run the person-only CLI commands. Allows our own tools without a prompt. Refuses an edit to an instruction file whose new content contains a secret. |
+| `PostToolUse` | After a read or edit under a scoped path, injects the learnings for that path once per session. After a shell command succeeds, notes it for lesson detection. |
+| `PostToolUseFailure` | Records the failed command and a checked excerpt of the error for this session. |
+| `Stop` | If the prompt had decision cues and nothing was recorded, asks Claude once to record it or move on. If a failure was followed by a command that worked and no lesson exists, asks once the same way. Never asks when `stop_hook_active` is true. |
+| `InstructionsLoaded` | Notes which instruction files loaded, for the audit and for delivery counts. |
+| `SessionEnd` | Prunes old session files. Must finish within the 1.5 second budget. |
+
+A hook never breaks a session. Any internal error, panic or timeout ends with exit code 0, no output, and a line in `errors.log`. The target for one hook call is under 50 ms.
+
+## Tools served to Claude
+
+| Tool | Purpose |
+|---|---|
+| `remember` | Record a learning: kind, statement, why, said by, applies to, until, refs, and optionally the id it supersedes |
+| `end` | End a learning with a reason |
+| `recall` | Find learnings by text, path or command, with provenance, ended ones included |
+| `guard` | Attach a guard to a rule, or switch it to block when the person reports repeated breaking |
+| `audit` | Return findings on the instruction files and the ledger: stale references, likely duplicates, files over budget |
+
+There is no tool that lifts a block.
+
+The session-start brief names these tools, because their descriptions are not in Claude's context until it looks them up.
+
+## Commands for the person
+
+`list`, `show <id>`, `end <id>`, `unblock <id>`, `doctor` and `version`. `doctor` validates the ledger, runs the audit and reports whether the program, git and the state folder are in order. A `PreToolUse` check refuses these commands when Claude tries to run `end` or `unblock` through its shell tool.
+
+## Scope and delivery
+
+Each learning reaches Claude by one route.
+
+| Learning | Route |
+|---|---|
+| Permanent, applies everywhere | One line in `CLAUDE.md`, added by Claude as an edit the person approves |
+| Permanent, applies to paths | A `.claude/rules/` file with `paths:`, added the same way |
+| Has an end condition, or is scoped to a command or task, or carries a guard | Stays in the ledger and is delivered by hooks |
+
+Until the promotion to instruction files is built, every learning takes the hook route; project-wide ones are delivered at session start.
+
+The hook route differs by scope, because of when hook context arrives. A path-scoped learning is injected after Claude first reads or edits a matching file in a session. A task-scoped learning is injected with the prompt. A command-scoped learning has to arrive before the command, so the first matching call in a session is denied with the learning as the reason, and the repeat passes. That stop counts as a breach only when the learning carries a guard.
+
+Path globs support `*`, `**` and `?`, are matched against paths relative to the project root, and can never match outside it. Command patterns are sequences of words matched against each simple command in a shell line, after `internal/shellcmd` has split the line on `&&`, `||`, `;` and `|`, and removed wrappers such as `env VAR=x`, `command`, `sudo` and a leading `cd dir &&`. A pattern may opt into a regular expression; Go's `regexp` runs in linear time, so a pattern from a committed file cannot hang a hook. Task scope is keyword matching on the prompt.
+
+## End conditions and staleness
+
+| Condition | How it is checked |
+|---|---|
+| `date` | Against the clock |
+| `branch <name> is merged` | The branch tip recorded at capture is an ancestor of the default branch. If the branch has disappeared and that cannot be shown, as after a squash merge, Claude is asked to confirm with the person. |
+| `tag <glob> exists` | `git tag --list` |
+| `path <p> exists` / `is gone` | A file check inside the project root |
+| Quoted text | Never checked by code. Shown with the rule; Claude ends it through the `end` tool when the person says it happened. |
+
+Conditions are evaluated at session start and at `Stop`. The program never runs a command taken from the ledger: the file is committed and shared, so a line in it must not be able to execute anything.
+
+Staleness has two sources. A learning's `Refs` are checked for existence. Instruction files are scanned for path-like text in backticks, for `npm`, `pnpm` and `yarn` script names checked against `package.json`, and for `make` targets checked against the `Makefile`. Findings go to Claude at session start with the file and line, and Claude proposes the edit.
+
+## Guards
+
+A guard is a tool name plus a path glob or a command pattern.
+
+1. In `remind` mode, the first matching call in a session is denied. The reason carries the rule, who set it, why, and what to do instead.
+2. If Claude repeats the call in that session, it runs, and the breach count goes up by one.
+3. With one breach on record, the guard switches to `block since <date>` in the ledger. Every later matching call is denied.
+4. The `guard` tool can switch a rule to block directly when the person reports that it keeps being broken.
+5. A block ends when the rule ends, when the person runs `unblock`, or when they edit the ledger by hand.
+
+Matching text is a tripwire, not a boundary. The README will list the command shapes that are caught and the ones that are not, and both lists come from the adversarial test corpus.
+
+## Learning from failures
+
+`PostToolUseFailure` records the failed command for the session. When a later command in the same session succeeds and no lesson covers the failed one, the `Stop` hook asks Claude once whether the failure reflects how the project works. Claude decides and, if so, records a lesson scoped to the failed command. A lesson is delivered like a guard in remind mode: the next session's first attempt at the failed command is stopped with the lesson.
+
+## Keeping instructions clean
+
+On `remember`, the program compares the new statement with active learnings of the same scope and with lines of the instruction files, using normalised word overlap. If something close exists, the write is refused and the candidates are returned. Claude then calls again with the id to supersede, or states that the two are distinct. Whether two statements contradict is Claude's judgment; forcing the choice is the program's job.
+
+The audit reports duplicates, stale references and instruction files over their line budget (200 lines for `CLAUDE.md`).
+
+## Secret checks
+
+Four layers, in `internal/scrub`:
+
+1. Known formats: Anthropic, OpenAI, GitHub, npm, AWS, Slack and Stripe tokens, JSON Web Tokens, private key blocks, credentials inside URLs, bearer tokens.
+2. A value assigned to a name that looks secret, such as `password`, `secret`, `token` or `api_key`.
+3. Exact matches against the values in the project's `.env` and `.env.*` files and in environment variables with secret-looking names. The values are read into memory for the comparison and never stored.
+4. Strings of 20 or more characters with high entropy.
+
+A hit rejects the whole write with a message that names the layer and not the value.
+
+## Concurrency
+
+Several hook processes, the tool server and more than one session may touch the same files. Every write takes an advisory lock on a lock file in the state folder, re-reads the file, applies the change, and replaces the file by rename. The tool server never caches the ledger across calls.
+
+## Go conventions
+
+- Go 1.27, pinned with a `toolchain` line. Code follows [Effective Go](https://go.dev/doc/effective_go), the [Go Code Review Comments](https://go.dev/wiki/CodeReviewComments) and the [module layout guide](https://go.dev/doc/modules/layout).
+- Errors are wrapped with `%w` and checked with `errors.Is` and `errors.As`. Logging uses `log/slog`. File access inside the project goes through `os.Root`, so a path from the ledger cannot escape it.
+- Tests are table-driven and use `t.TempDir`, `t.Context` and subtests. No assertion libraries.
+- For AI-assisted work on this repository, the official tool is the `gopls` MCP server ([documentation](https://go.dev/gopls/features/mcp)); `gopls` 0.24.0 is installed. The Go team publishes no agent skills as of this date, so the repository's `CLAUDE.md` will point agents at the documents above and at the [fuzzing guide](https://go.dev/doc/security/fuzz/).
+
+## Testing
+
+Tests are written before the code they cover. Every issue names its positive, negative and adversarial cases, and an issue is done only when they pass.
+
+| Layer | What it proves | How |
+|---|---|---|
+| Unit | Each package's logic | Table-driven tests with the standard `testing` package, run with `-race` |
+| Fuzz | Parsers and matchers survive hostile input | Native Go fuzzing for the ledger parser (round trip, no panic), the secret check (a planted secret is always rejected), the shell splitter, the glob matcher and the event decoder |
+| Contract | The program speaks Claude Code's hook protocol | Recorded real hook payloads replayed against the built binary as a subprocess; golden outputs |
+| Git integration | End conditions and provenance | Real repositories created in temporary folders |
+| Tool server | The MCP tools | An in-process client driving each tool, plus one run over real stdio |
+| Launcher | Download, checksum, fallback | The script run under `dash` and `bash` against a local HTTP server; wrong checksum, missing tool and offline cases |
+| Adversarial | Secrets, guard evasion, tampering, hostile ledger | Corpora kept as test data: secret formats and disguises, command variants, attempts to edit the ledger through other tools, oversized and malformed ledgers, concurrent writers |
+| End to end | The scenarios in the product spec | A Go test driver that runs real `claude -p` sessions the way `try-plugin` does, several sessions per scenario in one temporary project, each scenario repeated; asserts on the ledger, on the denials Claude Code reports and on the answer |
+| Evals | The plugin changes outcomes | `claude plugin eval` cases with its with-and-without comparison |
+
+Unit, fuzz, contract, integration, launcher and adversarial tests run in CI on every push. End-to-end tests and evals need a Claude login and use real model calls, so they run locally before each release.
+
+Two rules for the end-to-end driver, learned from the probe: the test project must live outside any Claude scratchpad or its `CLAUDE.md` is not loaded, and the child process must not inherit the parent session's environment markers.
+
+## CI and releases
+
+GitHub Actions, using only actions published by GitHub and pinned to commit hashes.
+
+- `ci`: formatting, `go vet`, `golangci-lint`, `staticcheck`, `govulncheck`, tests with `-race` on Linux and macOS, a short fuzz run per target, the dependency allow-list test, the launcher tests, a cross-build of all four targets built twice and compared, and the starter's `./check`.
+- `release`: on a `v*` tag, rebuild, compare with `checksums.txt`, publish the binaries with `gh release create`.
+
+## Known limits
+
+- A first run with no network and no Go leaves the plugin inactive.
+- A squash-merged branch cannot be proven merged; the plugin asks.
+- Guards match text. A command built at run time, or hidden inside a script file, is not caught.
+- High-entropy detection will sometimes refuse a harmless hash. The message says how to restate it.
+- Two branches that both append learnings will conflict in `LEARNINGS.md` at the same place. The conflict is plain text and resolves by keeping both.
+
+## Assumptions to confirm
+
+The product specification lists four. Two more belong here:
+
+1. The SDK's footprint above is acceptable. If not, the alternative is the hand-written server.
+2. The command the person types is `claude-continual-learning`, the same as the plugin.
