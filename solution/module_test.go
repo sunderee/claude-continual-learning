@@ -25,8 +25,10 @@ type goModFile struct {
 	Toolchain string
 	Require   []struct{ Path, Version string }
 	Exclude   []struct{ Path, Version string }
-	Replace   []struct{ Old, New struct{ Path, Version string } }
-	Tool      []struct{ Path string }
+	Replace   []struct {
+		Old, New struct{ Path, Version string }
+	}
+	Tool []struct{ Path string }
 }
 
 // readGoMod parses the go.mod file at path with the go command's own parser,
