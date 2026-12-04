@@ -1,0 +1,222 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// payloadDir holds the hook events recorded from Claude Code.
+const payloadDir = "../../internal/hook/testdata/payloads"
+
+func payloadFiles(t *testing.T) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(payloadDir, "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatal("no recorded payloads")
+	}
+	return files
+}
+
+// errorLog returns the project's errors.log, or "" if there is none.
+func errorLog(t *testing.T, project string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(project, ".claude", "continual-learning", "errors.log"))
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func env(vars map[string]string) func(string) string {
+	return func(name string) string { return vars[name] }
+}
+
+// hostile holds input that is not a hook event, by name.
+var hostile = map[string]string{
+	"empty":         "",
+	"malformed":     `{"hook_event_name":"Stop",`,
+	"invalid UTF-8": "{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"\xff\"}",
+	"deeply nested": `{"hook_event_name":"PreToolUse","tool_input":` + strings.Repeat("[", 200_000) + strings.Repeat("]", 200_000) + `}`,
+	"10 MB":         `{"hook_event_name":"UserPromptSubmit","prompt":"` + strings.Repeat("a", 10<<20) + `"}`,
+}
+
+func TestRunHook(t *testing.T) {
+	t.Run("recorded events", func(t *testing.T) {
+		for _, file := range payloadFiles(t) {
+			input, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			project := t.TempDir()
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"hook"}, bytes.NewReader(input), &stdout, &stderr, env(map[string]string{"CLAUDE_PROJECT_DIR": project}))
+			if code != 0 || stdout.Len() > 0 || stderr.Len() > 0 {
+				t.Errorf("%s: exit %d, stdout %q, stderr %q; want 0 and no output", filepath.Base(file), code, stdout.String(), stderr.String())
+			}
+			if entries, _ := os.ReadDir(project); len(entries) > 0 {
+				t.Errorf("%s: the hook wrote into the project with nothing to log", filepath.Base(file))
+			}
+		}
+	})
+
+	for name, input := range hostile {
+		t.Run(name, func(t *testing.T) {
+			project := t.TempDir()
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"hook"}, strings.NewReader(input), &stdout, &stderr, env(map[string]string{"CLAUDE_PROJECT_DIR": project}))
+			if code != 0 || stdout.Len() > 0 || stderr.Len() > 0 {
+				t.Errorf("exit %d, stdout %q, stderr %q; want 0 and no output", code, stdout.String(), stderr.String())
+			}
+			log := errorLog(t, project)
+			if strings.Count(log, "\n") != 1 || !strings.Contains(log, "level=ERROR") || !strings.Contains(log, "version="+releaseVersion(t)) {
+				t.Errorf("errors.log = %q, want one error line with the version", log)
+			}
+		})
+	}
+
+	t.Run("arguments after hook", func(t *testing.T) {
+		project := t.TempDir()
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"hook", "extra"}, strings.NewReader(`{"hook_event_name":"Stop"}`), &stdout, &stderr, env(map[string]string{"CLAUDE_PROJECT_DIR": project}))
+		if code != 0 || stdout.Len() > 0 || stderr.Len() > 0 {
+			t.Errorf("exit %d, stdout %q, stderr %q; want 0 and no output", code, stdout.String(), stderr.String())
+		}
+		if log := errorLog(t, project); strings.Count(log, "\n") != 1 || !strings.Contains(log, "no arguments") {
+			t.Errorf("errors.log = %q, want one line saying hook takes no arguments", log)
+		}
+	})
+
+	// Where the error log cannot be written, the line goes to stderr, which
+	// Claude Code shows only in its debug log when the exit code is 0.
+	outside := t.TempDir()
+	linked := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(linked, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	for name, project := range map[string]string{"no project folder": "", "a relative project folder": "project", "a project whose .claude links outside": linked} {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"hook"}, strings.NewReader("not json"), &stdout, &stderr, env(map[string]string{"CLAUDE_PROJECT_DIR": project}))
+			if code != 0 || stdout.Len() > 0 {
+				t.Errorf("exit %d, stdout %q; want 0 and nothing", code, stdout.String())
+			}
+			if strings.Count(stderr.String(), "\n") != 1 || !strings.Contains(stderr.String(), "level=ERROR") {
+				t.Errorf("stderr = %q, want the one error line", stderr.String())
+			}
+		})
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) > 0 {
+		t.Errorf("the hook wrote outside the project through a link")
+	}
+}
+
+// execHook runs the binary's hook role on input in project and returns how
+// long it took and the process state.
+func execHook(t *testing.T, bin, project string, input []byte) (time.Duration, *os.ProcessState) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), bin, "hook")
+	cmd.Env = []string{"CLAUDE_PROJECT_DIR=" + project}
+	cmd.Stdin = bytes.NewReader(input)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	start := time.Now()
+	err := cmd.Run()
+	elapsed := time.Since(start)
+	if err != nil || stdout.Len() > 0 || stderr.Len() > 0 {
+		t.Fatalf("hook: err %v, stdout %q, stderr %q; want exit 0 and no output", err, stdout.String(), stderr.String())
+	}
+	return elapsed, cmd.ProcessState
+}
+
+// maxRSS returns the most memory the process held, in bytes, and whether
+// the platform reports that for the process alone. Only macOS does. On
+// Linux, Go starts a child with vfork, so until exec the child shares the
+// test's memory, and exec keeps the peak of that memory as the child's
+// (seen in CI: every case reported the test process's 66 to 85 MiB).
+func maxRSS(state *os.ProcessState) (int64, bool) {
+	usage, ok := state.SysUsage().(*syscall.Rusage)
+	if !ok || runtime.GOOS != "darwin" {
+		return 0, false
+	}
+	return usage.Maxrss, true // in bytes on macOS
+}
+
+// TestHookContract replays every recorded event against the built binary,
+// the way Claude Code runs a hook, and checks the spec's time target.
+func TestHookContract(t *testing.T) {
+	bin := buildBinary(t)
+	files := payloadFiles(t)
+
+	// The first run of a new binary can be slow while the system checks it.
+	first, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	execHook(t, bin, t.TempDir(), first)
+
+	const target = 50 * time.Millisecond
+	var slowest time.Duration
+	for _, file := range files {
+		input, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		project := t.TempDir()
+		var times []time.Duration
+		for range 3 {
+			elapsed, _ := execHook(t, bin, project, input)
+			times = append(times, elapsed)
+		}
+		best := slices.Min(times)
+		slowest = max(slowest, best)
+		if best > target {
+			t.Errorf("%s: the fastest of three runs took %v, over the %v target", filepath.Base(file), best, target)
+		}
+		if log := errorLog(t, project); log != "" {
+			t.Errorf("%s: errors.log = %q, want none", filepath.Base(file), log)
+		}
+	}
+	t.Logf("the slowest recorded event took %v at best", slowest)
+}
+
+// TestHookContractHostileInput checks that the built binary exits 0 with no
+// output and logs one line, whatever it is given, and on macOS that it
+// stays within a fixed amount of memory. On every platform,
+// TestRunReadsAtMostMaxPayload in the hook package checks that it reads at
+// most 4 MiB.
+func TestHookContractHostileInput(t *testing.T) {
+	bin := buildBinary(t)
+	const memoryCap = 64 << 20
+	for name, input := range hostile {
+		t.Run(name, func(t *testing.T) {
+			project := t.TempDir()
+			_, state := execHook(t, bin, project, []byte(input))
+			if log := errorLog(t, project); strings.Count(log, "\n") != 1 {
+				t.Errorf("errors.log = %q, want one line", log)
+			}
+			rss, ok := maxRSS(state)
+			if !ok {
+				return
+			}
+			if rss > memoryCap {
+				t.Errorf("the hook used %d MiB, over the %d MiB cap", rss>>20, memoryCap>>20)
+			}
+			t.Logf("the hook used at most %.1f MiB", float64(rss)/(1<<20))
+		})
+	}
+}

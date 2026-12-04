@@ -36,7 +36,7 @@ SHA256 := $(if $(shell command -v sha256sum 2>/dev/null),sha256sum,shasum -a 256
 # How long each fuzz target runs in make fuzz.
 FUZZTIME ?= 20s
 
-.PHONY: build cross checksums test lint fmt-check vet golangci-lint staticcheck govulncheck fuzz e2e release-prep clean
+.PHONY: build cross checksums test lint fmt-check vet golangci-lint staticcheck govulncheck fuzz e2e record-payloads release-prep clean
 
 build:
 	CGO_ENABLED=0 $(GO) build $(BUILD_FLAGS) -o $(DIST)/$(BINARY) ./cmd/$(BINARY)
@@ -80,35 +80,45 @@ fmt-check:
 	@unformatted="$$(gofmt -l .)"; \
 	if [ -n "$$unformatted" ]; then echo "gofmt would change:"; echo "$$unformatted"; exit 1; fi
 
+# Each check also runs on the code behind the e2e and record build tags.
 vet:
 	$(GO) vet ./...
-	$(GO) vet -tags e2e ./...
+	$(GO) vet -tags e2e,record ./...
 
 golangci-lint:
 	$(GOLANGCI_LINT) run ./...
-	$(GOLANGCI_LINT) run --build-tags e2e ./...
+	$(GOLANGCI_LINT) run --build-tags e2e,record ./...
 
 staticcheck:
 	$(STATICCHECK) ./...
-	$(STATICCHECK) -tags e2e ./...
+	$(STATICCHECK) -tags e2e,record ./...
 
 govulncheck:
 	$(GOVULNCHECK) ./...
 
 # Runs every Fuzz function in every package for FUZZTIME each. Go fuzzes one
-# target per go test call, hence the loop.
+# target per go test call, hence the loop. Go spends up to a minute shrinking
+# each new input that adds coverage; capped at a second, a 20-second run
+# tries about 25 times as many inputs.
 fuzz:
 	@set -e; \
 	for pkg in $$($(GO) list ./...); do \
 		for target in $$($(GO) test -list '^Fuzz' "$$pkg" | grep '^Fuzz' || true); do \
 			echo "fuzz $$pkg $$target for $(FUZZTIME)"; \
-			$(GO) test -run '^$$' -fuzz "^$$target\$$" -fuzztime $(FUZZTIME) "$$pkg"; \
+			$(GO) test -run '^$$' -fuzz "^$$target\$$" -fuzztime $(FUZZTIME) -fuzzminimizetime 1s "$$pkg"; \
 		done; \
 	done
 
 # Runs real Claude Code sessions: needs a Claude login and makes model calls.
 e2e:
 	$(GO) test -tags e2e -count=1 -v ./e2e/...
+
+# Records the hook events of real Claude Code sessions into
+# internal/hook/testdata/payloads, then checks them: needs a Claude login and
+# makes model calls. internal/hook/testdata/payloads/README.md says more.
+record-payloads:
+	$(GO) test -tags record -count=1 -timeout 20m -run '^TestRecordPayloads$$' -v ./e2e/
+	$(GO) test -count=1 -run '^TestPayloads|^TestPrivacyProblems$$' ./internal/hook/
 
 clean:
 	rm -rf $(DIST)

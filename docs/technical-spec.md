@@ -22,6 +22,9 @@ Checked on Claude Code 2.1.336, macOS. "Probe" means one or two headless session
 | The transcript file format is internal and changes between versions. We never read it. | Docs |
 | A stand-in Go binary is about 3 MB per platform, rebuilds to identical bytes, and answers in about 20 ms. | Probe |
 | A third-party plugin name cannot start with `claude-`, `anthropic-`, `anthropics-` or `cc-plugin-`: `claude plugin validate` rejects it. A marketplace name and a plugin's `displayName` may contain "Claude". | Docs, `claude plugin validate` |
+| A plugin hook can be a `command` with `args` and no shell. `${CLAUDE_PLUGIN_ROOT}` is filled in, and a plugin path with a space in it works. | Probe |
+| The payloads differ from the docs' examples in places. `SessionStart` at startup carries neither `model` nor `permission_mode`. A rule with `paths: src/**` is reported with `globs: ["src"]`. A call to a plugin's tool carries `mcp_server: {"name": "plugin:continual-learning:learnings", "source": "plugin"}`, and its `tool_response` is a list of content blocks. In headless mode `--resume` keeps the session id, and `/compact` works and fires `SessionStart` with `source: compact`. | Recorded payloads |
+| On macOS, Go 1.27.4's `os.Root.OpenFile` with `O_CREATE` sometimes fails with "no such file or directory" while another process creates the same file (277 of 6,000 concurrent opens). `os.OpenFile` on the full path never failed. A second try opens the file. | Probe |
 
 ## Architecture
 
@@ -66,7 +69,8 @@ solution/
     state/       the local state folder
     gitx/        calls to git
     cli/         commands for the person
-  e2e/           tests with a real Claude (build tag e2e)
+  e2e/           tests with a real Claude (build tag e2e), and the
+                 hook payload recorder (build tag record)
   evals/         cases for claude plugin eval
 docs/            these documents
 .github/workflows/
@@ -149,19 +153,19 @@ The exact grammar is fixed by the parser's tests in the ledger issue.
 
 ## Local state
 
-`.claude/continual-learning/` holds what should not be committed. The folder contains a `.gitignore` with a single `*`, so it ignores itself and the project's own `.gitignore` is not touched.
+`.claude/continual-learning/` holds what should not be committed. The folder contains a `.gitignore` with a single `*`, so it ignores itself and the project's own `.gitignore` is not touched. The program creates the folder, `.gitignore` first, the first time it has something to write.
 
 | File | Holds |
 |---|---|
 | `state.json` | Breach counts per guard, delivery counts per learning, time of the last checks |
 | `sessions/<session id>.json` | Per-session flags: reminders already given, failures seen, learnings already delivered. Removed after 14 days. |
-| `errors.log` | The program's own errors, size-capped |
+| `errors.log` | The program's own errors, one line each. At 256 KiB it becomes `errors.log.old`, replacing the one before. |
 
 Every write here passes the same secret check as the ledger.
 
 ## Hooks
 
-All hooks are command hooks that call the launcher with the role `hook`.
+All hooks are command hooks that run the launcher with the argument `hook`, without a shell. Each event has one entry and no matcher, so every tool and every session source reaches the program.
 
 | Event | What the program does |
 |---|---|
@@ -175,6 +179,8 @@ All hooks are command hooks that call the launcher with the role `hook`.
 | `SessionEnd` | Prunes old session files. Must finish within the 1.5 second budget. |
 
 A hook never breaks a session. Any internal error, panic or timeout ends with exit code 0, no output, and a line in `errors.log`. The target for one hook call is under 50 ms.
+
+The program reads at most 4 MiB of an event. It refuses an event that is longer, is not valid UTF-8, gives a field twice, or has a field of the wrong type. Field names must match exactly, case included, and unknown fields are ignored. An event it does not handle gets no answer and no log line. Each call has a budget of one second, reading included, which keeps `SessionEnd` inside its 1.5 seconds. An answer the event cannot take, such as a deny outside `PreToolUse` or a second request to go on at `Stop`, is dropped and logged. When `errors.log` cannot be written, the line goes to stderr, which Claude Code shows only in its debug log.
 
 ## Tools served to Claude
 
@@ -276,7 +282,7 @@ Tests are written before the code they cover. Every issue names its positive, ne
 |---|---|---|
 | Unit | Each package's logic | Table-driven tests with the standard `testing` package, run with `-race` |
 | Fuzz | Parsers and matchers survive hostile input | Native Go fuzzing for the ledger parser (round trip, no panic), the secret check (a planted secret is always rejected), the shell splitter, the glob matcher and the event decoder |
-| Contract | The program speaks Claude Code's hook protocol | Recorded real hook payloads replayed against the built binary as a subprocess; golden outputs |
+| Contract | The program speaks Claude Code's hook protocol | Real hook payloads, recorded with `make record-payloads`, replayed against the built binary as a subprocess; golden outputs |
 | Git integration | End conditions and provenance | Real repositories created in temporary folders |
 | Tool server | The MCP protocol handling and each tool | Requests written to the server over in-process pipes, plus one run of the built binary over real stdio |
 | Launcher | Download, checksum, fallback | The script run under `dash` and `bash` against a local HTTP server; wrong checksum, missing tool and offline cases |

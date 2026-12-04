@@ -52,7 +52,7 @@ func TestRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			code := run(tt.args, &stdout, &stderr)
+			code := run(tt.args, strings.NewReader(""), &stdout, &stderr, noEnv)
 			if code != tt.wantCode {
 				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
 			}
@@ -86,6 +86,9 @@ func TestRun(t *testing.T) {
 	}
 }
 
+// noEnv is an environment with nothing in it.
+func noEnv(string) string { return "" }
+
 // failingWriter stands in for a closed stdout, such as a pipe whose reader exited.
 type failingWriter struct{}
 
@@ -95,7 +98,7 @@ func (failingWriter) Write([]byte) (int, error) { return 0, errClosed }
 
 func TestRunVersionReportsWriteFailure(t *testing.T) {
 	var stderr bytes.Buffer
-	if code := run([]string{"version"}, failingWriter{}, &stderr); code != 1 {
+	if code := run([]string{"version"}, strings.NewReader(""), failingWriter{}, &stderr, noEnv); code != 1 {
 		t.Errorf("exit code = %d, want 1 when stdout cannot be written", code)
 	}
 	if !strings.Contains(stderr.String(), errClosed.Error()) {
@@ -103,10 +106,11 @@ func TestRunVersionReportsWriteFailure(t *testing.T) {
 	}
 }
 
-// TestBinary builds the command with the release flags from
-// docs/technical-spec.md and runs it, so the test covers the real binary,
-// including the VERSION file embedded at build time.
-func TestBinary(t *testing.T) {
+// buildBinary builds the command with the release flags from
+// docs/technical-spec.md, so tests cover the real binary, including the
+// VERSION file embedded at build time.
+func buildBinary(t *testing.T) string {
+	t.Helper()
 	bin := filepath.Join(t.TempDir(), "continual-learning")
 	build := exec.CommandContext(t.Context(), "go", "build",
 		"-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=", "-o", bin, ".")
@@ -114,6 +118,11 @@ func TestBinary(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
+	return bin
+}
+
+func TestBinary(t *testing.T) {
+	bin := buildBinary(t)
 
 	t.Run("version", func(t *testing.T) {
 		cmd := exec.CommandContext(t.Context(), bin, "version")
