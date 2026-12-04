@@ -1,6 +1,6 @@
 # Claude Continual Learning: product specification
 
-Draft 1, 4 December 2026. It records what was agreed in the brainstorm for the "Never say it twice" challenge and what the hook probe showed. Points that still need a yes or no are collected at the end.
+Draft 2, 4 December 2026. It records what was agreed in the brainstorm for the "Never say it twice" challenge and what the hook probe showed. Points that still need a yes or no are collected at the end.
 
 ## The problem
 
@@ -145,11 +145,14 @@ To be built after the six jobs pass:
 2. Retire instructions that never come up, using counts of how often each is delivered.
 3. Back a rule with a permission deny rule in the project's settings, proposed as an edit the person accepts.
 
-## Assumptions to confirm
+## Assumptions
 
-These fill gaps the brainstorm left open.
+Confirmed on 4 December 2026:
 
-1. The ledger file is named `LEARNINGS.md`.
-2. The downloaded program is cached in Claude Code's own data folder for the plugin, which Claude Code removes on uninstall. Memory never goes there.
-3. "Use GitHub Releases, and we can require Go" is read as: download first, build from source as the fallback.
-4. On a guarded action, the first attempt is stopped with the reminder, and going ahead after that counts as the breach. The probe showed a reminder cannot reach Claude before a command runs in any other way.
+- The ledger file is named `LEARNINGS.md`.
+- The program is downloaded from GitHub Releases first and built from source as the fallback.
+
+Still to confirm:
+
+1. The downloaded program is cached in Claude Code's own data folder for the plugin, which Claude Code removes on uninstall. Memory never goes there. The alternative is to cache it in each project's `.claude/claude-continual-learning/`.
+2. On a guarded action, the first attempt is stopped with the reminder, and going ahead after that counts as the breach. The probe showed a reminder cannot reach Claude before a command runs in any other way.

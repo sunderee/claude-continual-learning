@@ -1,6 +1,6 @@
 # Claude Continual Learning: technical specification
 
-Draft 1, 4 December 2026. Read the [product specification](product-spec.md) first; this document says how the plugin does what that one promises. Scenario numbers such as A2.1 refer to it.
+Draft 2, 4 December 2026. Read the [product specification](product-spec.md) first; this document says how the plugin does what that one promises. Scenario numbers such as A2.1 refer to it.
 
 ## Platform facts we build on
 
@@ -61,7 +61,7 @@ solution/
     lesson/      failures and what then worked
     instr/       reading and auditing instruction files
     hook/        event decoding, dispatch, answers
-    tools/       the MCP tools (the only package that imports the SDK)
+    tools/       the hand-written MCP server and its tools
     state/       the local state folder
     gitx/        calls to git
     cli/         commands for the person
@@ -73,11 +73,15 @@ docs/            these documents
 
 ## Dependencies
 
-The program uses the Go standard library plus one module: the official MCP Go SDK, `github.com/modelcontextprotocol/go-sdk`, version 1.9.0 at the time of writing. Only `internal/tools` may import it. A test fails the build if any other direct dependency appears in `go.mod`.
+The program uses the Go standard library and nothing else. `go.mod` has no `require` lines, and a test fails the build if one appears.
 
-Measured on 4 December 2026: the SDK brings eight further modules into the build (`google/jsonschema-go`, `segmentio/asm`, `segmentio/encoding`, `yosida95/uritemplate`, and `golang.org/x/oauth2`, `sync`, `sys`, `time`) and raises the binary from about 3 MB to about 7.4 MB. The probe's hand-written server needed about 70 lines of standard library code. Keeping the SDK behind one package makes it cheap to swap either way.
+The tool server is written by hand in `internal/tools`. It speaks JSON-RPC 2.0 as newline-delimited JSON over stdin and stdout and answers five methods: `initialize`, `notifications/initialized`, `ping`, `tools/list` and `tools/call`. The probe's version of this needed about 70 lines.
+
+The official MCP Go SDK was considered and rejected on 4 December 2026. Version 1.9.0 brought eight further modules into the build (`google/jsonschema-go`, `segmentio/asm`, `segmentio/encoding`, `yosida95/uritemplate`, and `golang.org/x/oauth2`, `sync`, `sys`, `time`) and raised the binary from about 3 MB to about 7.4 MB.
 
 Development tools are not dependencies of the program and never enter its `go.mod`: `gopls`, `golangci-lint`, `staticcheck`, `govulncheck`.
+
+The repository is licensed under the GNU Affero General Public License, version 3.
 
 ## Distribution and the launcher
 
@@ -273,7 +277,7 @@ Tests are written before the code they cover. Every issue names its positive, ne
 | Fuzz | Parsers and matchers survive hostile input | Native Go fuzzing for the ledger parser (round trip, no panic), the secret check (a planted secret is always rejected), the shell splitter, the glob matcher and the event decoder |
 | Contract | The program speaks Claude Code's hook protocol | Recorded real hook payloads replayed against the built binary as a subprocess; golden outputs |
 | Git integration | End conditions and provenance | Real repositories created in temporary folders |
-| Tool server | The MCP tools | An in-process client driving each tool, plus one run over real stdio |
+| Tool server | The MCP protocol handling and each tool | Requests written to the server over in-process pipes, plus one run of the built binary over real stdio |
 | Launcher | Download, checksum, fallback | The script run under `dash` and `bash` against a local HTTP server; wrong checksum, missing tool and offline cases |
 | Adversarial | Secrets, guard evasion, tampering, hostile ledger | Corpora kept as test data: secret formats and disguises, command variants, attempts to edit the ledger through other tools, oversized and malformed ledgers, concurrent writers |
 | End to end | The scenarios in the product spec | A Go test driver that runs real `claude -p` sessions the way `try-plugin` does, several sessions per scenario in one temporary project, each scenario repeated; asserts on the ledger, on the denials Claude Code reports and on the answer |
@@ -287,7 +291,7 @@ Two rules for the end-to-end driver, learned from the probe: the test project mu
 
 GitHub Actions, using only actions published by GitHub and pinned to commit hashes.
 
-- `ci`: formatting, `go vet`, `golangci-lint`, `staticcheck`, `govulncheck`, tests with `-race` on Linux and macOS, a short fuzz run per target, the dependency allow-list test, the launcher tests, a cross-build of all four targets built twice and compared, and the starter's `./check`.
+- `ci`: formatting, `go vet`, `golangci-lint`, `staticcheck`, `govulncheck`, tests with `-race` on Linux and macOS, a short fuzz run per target, the zero-dependency test, the launcher tests, a cross-build of all four targets built twice and compared, and the starter's `./check`.
 - `release`: on a `v*` tag, rebuild, compare with `checksums.txt`, publish the binaries with `gh release create`.
 
 ## Known limits
@@ -300,7 +304,4 @@ GitHub Actions, using only actions published by GitHub and pinned to commit hash
 
 ## Assumptions to confirm
 
-The product specification lists four. Two more belong here:
-
-1. The SDK's footprint above is acceptable. If not, the alternative is the hand-written server.
-2. The command the person types is `claude-continual-learning`, the same as the plugin.
+The product specification lists the open ones. One more belongs here: the command the person types is `claude-continual-learning`, the same as the plugin.
