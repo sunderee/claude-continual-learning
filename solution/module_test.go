@@ -93,6 +93,9 @@ func TestCheckNoDependencies(t *testing.T) {
 		{"require in a comment", head + "\n// require example.com/dep v1.2.3\n", false},
 		{"empty require block", head + "\nrequire ()\n", false},
 		{"require block holding only a comment", head + "\nrequire (\n\t// example.com/dep v1.2.3\n)\n", false},
+		// An empty file declares nothing. TestModulePinsGoAndToolchain is what
+		// catches an emptied go.mod.
+		{"empty file", "", false},
 
 		// Negative: each way a dependency can be declared.
 		{"single require", head + "\nrequire example.com/dep v1.2.3\n", true},
@@ -111,7 +114,6 @@ func TestCheckNoDependencies(t *testing.T) {
 		{"require squeezed into one line block", head + "\nrequire ( example.com/dep v1.2.3 )\n", true},
 		{"uppercase directive", head + "\nREQUIRE example.com/dep v1.2.3\n", true},
 		{"no module line", "go 1.27.0\nrequire example.com/dep v1.2.3\n", true},
-		{"empty file", "", true},
 		{"binary garbage", "\x00\xff\xfe require", true},
 	}
 	for _, tt := range tests {
@@ -156,6 +158,14 @@ func TestModulePinsGoAndToolchain(t *testing.T) {
 	}
 }
 
+// testPackageBase turns the names `go list -test` gives test variants, such
+// as "p_test [p.test]", "p [p.test]" and "p.test", back into the import path p.
+func testPackageBase(importPath string) string {
+	base, _, _ := strings.Cut(importPath, " [")
+	base = strings.TrimSuffix(base, ".test")
+	return strings.TrimSuffix(base, "_test")
+}
+
 // TestBuildUsesOnlyStandardLibrary checks every package the build and the
 // tests load, with and without the e2e build tag. A package outside the
 // standard library and this module means code was copied in or vendored.
@@ -172,16 +182,34 @@ func TestBuildUsesOnlyStandardLibrary(t *testing.T) {
 			}
 			sc := bufio.NewScanner(bytes.NewReader(out))
 			for sc.Scan() {
-				pkg := sc.Text()
-				if pkg == "" || pkg == modulePath || strings.HasPrefix(pkg, modulePath+"/") ||
-					strings.HasPrefix(pkg, modulePath+" ") || strings.HasPrefix(pkg, modulePath+".") {
+				line := sc.Text()
+				if line == "" {
 					continue
 				}
-				t.Errorf("package %q is neither standard library nor part of %s", pkg, modulePath)
+				if pkg := testPackageBase(line); pkg != modulePath && !strings.HasPrefix(pkg, modulePath+"/") {
+					t.Errorf("package %q is neither standard library nor part of %s", line, modulePath)
+				}
 			}
 			if err := sc.Err(); err != nil {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestTestPackageBase(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{modulePath, modulePath},
+		{modulePath + "/cmd/continual-learning", modulePath + "/cmd/continual-learning"},
+		{modulePath + " [" + modulePath + ".test]", modulePath},
+		{modulePath + "_test [" + modulePath + ".test]", modulePath},
+		{modulePath + ".test", modulePath},
+		{"example.com/other_test [example.com/other.test]", "example.com/other"},
+		{"example.com/" + modulePath, "example.com/" + modulePath},
+	}
+	for _, tt := range tests {
+		if got := testPackageBase(tt.in); got != tt.want {
+			t.Errorf("testPackageBase(%q) = %q, want %q", tt.in, got, tt.want)
+		}
 	}
 }
