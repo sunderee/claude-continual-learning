@@ -48,11 +48,12 @@ linters:
     presets:
       - std-error-handling
     rules:
-      # Tests start the go tool and the built binary with paths from t.TempDir.
+      # Tests start the go tool and the built binary, and read and write files,
+      # with paths from t.TempDir and the module.
       - path: _test\.go
         linters:
           - gosec
-        text: G204
+        text: "G204|G304|G703"
 
 formatters:
   enable:
