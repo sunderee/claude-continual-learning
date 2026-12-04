@@ -110,7 +110,7 @@ func notes(args []string, stdin io.Reader) ([]byte, error) {
 
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "Claude Continual Learning %s.\n\n", *version)
-	b.WriteString("To check a file you downloaded, run `grep <its name> checksums.txt | sha256sum -c` in the folder that holds both. Older macOS has `shasum -a 256 -c` instead of `sha256sum -c`.\n")
+	b.WriteString("To check a file you downloaded, run `grep <its name> checksums.txt | sha256sum -c -` in the folder that holds both. Older macOS has `shasum -a 256 -c -` instead of `sha256sum -c -`.\n")
 	switch {
 	case len(done) == 0 && since.IsZero():
 		b.WriteString("\nNo issues were closed.\n")

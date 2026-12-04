@@ -2,6 +2,13 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -33,7 +40,7 @@ func TestFirstRelease(t *testing.T) {
 	}
 	want := `Claude Continual Learning 0.1.0.
 
-To check a file you downloaded, run ` + "`grep <its name> checksums.txt | sha256sum -c`" + ` in the folder that holds both. Older macOS has ` + "`shasum -a 256 -c`" + ` instead of ` + "`sha256sum -c`" + `.
+To check a file you downloaded, run ` + "`grep <its name> checksums.txt | sha256sum -c -`" + ` in the folder that holds both. Older macOS has ` + "`shasum -a 256 -c -`" + ` instead of ` + "`sha256sum -c -`" + `.
 
 ## M0 Foundations
 
@@ -107,6 +114,66 @@ func TestNotesRefuse(t *testing.T) {
 			out, stderr, code := runNotes(t, tt.input, tt.args...)
 			if code == 0 || out != "" || stderr == "" {
 				t.Errorf("exit %d, stdout %q, stderr %q; want a failure, nothing on stdout and a reason", code, out, stderr)
+			}
+		})
+	}
+}
+
+// TestCheckCommandRuns: the commands the notes give for checking a download
+// work, with each of sha256sum and shasum the machine has. They pass the
+// file whose checksum is listed and fail a changed one. macOS has its own
+// sha256sum, which reads the list from a pipe only when given "-".
+func TestCheckCommandRuns(t *testing.T) {
+	notes, _, code := runNotes(t, "[]", "-version", "0.1.0")
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	// The notes name the whole command, then what older macOS has instead
+	// of its last part.
+	spans := regexp.MustCompile("`([^`]*)`").FindAllStringSubmatch(notes, -1)
+	if len(spans) != 3 || !strings.HasSuffix(spans[0][1], spans[2][1]) {
+		t.Fatalf("want a command, what older macOS has and what that replaces, in backticks; got %q", spans)
+	}
+	whole, instead, replaced := spans[0][1], spans[1][1], spans[2][1]
+	commands := []struct{ tool, command string }{
+		{"sha256sum", whole},
+		{"shasum", strings.TrimSuffix(whole, replaced) + instead},
+	}
+
+	const name = "continual-learning_linux_amd64"
+	binary := []byte("a release binary\n")
+	sum := sha256.Sum256(binary)
+	dir := t.TempDir()
+	write := func(name string, data []byte) {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("checksums.txt", []byte(strings.Repeat("0", 64)+"  continual-learning_darwin_arm64\n"+hex.EncodeToString(sum[:])+"  "+name+"\n"))
+
+	for _, c := range commands {
+		t.Run(c.tool, func(t *testing.T) {
+			if _, err := exec.LookPath(c.tool); err != nil {
+				// A skip does not show in CI's output, so on Linux CI,
+				// where both tools are installed, a missing one fails.
+				if runtime.GOOS == "linux" && os.Getenv("CI") != "" {
+					t.Fatalf("%s is not installed on this CI runner, which must run every case", c.tool)
+				}
+				t.Skipf("%s is not installed here", c.tool)
+			}
+			command := strings.ReplaceAll(c.command, "<its name>", name)
+			check := func() ([]byte, error) {
+				cmd := exec.CommandContext(t.Context(), "sh", "-c", command)
+				cmd.Dir = dir
+				return cmd.CombinedOutput()
+			}
+			write(name, binary)
+			if out, err := check(); err != nil {
+				t.Errorf("%s on the released file: %v\n%s", command, err, out)
+			}
+			write(name, append(binary, 'x'))
+			if out, err := check(); err == nil {
+				t.Errorf("%s passed a changed file:\n%s", command, out)
 			}
 		})
 	}
