@@ -20,11 +20,6 @@ import (
 // payloadDir is where the hook package keeps the recorded events.
 const payloadDir = "../internal/hook/testdata/payloads"
 
-// recallTool is the name Claude Code gives the recall tool of the plugin's
-// tool server. The recording plugin has the real plugin's name and server
-// name, so the recorded name is the real one.
-const recallTool = "mcp__plugin_continual-learning_learnings__recall"
-
 // firstPrompt asks for one call of each tool the payloads need. Reading
 // src/example.txt loads a path-scoped rule and reading nested/notes.txt a
 // nested CLAUDE.md; ls missing-file fails.
@@ -61,7 +56,7 @@ func TestRecordPayloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	removeInlinePluginData(t, home)
+	removeInlinePluginData(t)
 	project := newProject(t)
 
 	first := runSession(t, claude, plugin, project, "", firstPrompt)
@@ -203,22 +198,6 @@ func newProject(t *testing.T) string {
 	return dir
 }
 
-// childEnv is this process's environment without the markers of a parent
-// Claude Code session, which would change how the child behaves, plus the
-// settings ./try-plugin uses.
-func childEnv() []string {
-	var env []string
-	for _, kv := range os.Environ() {
-		name, _, _ := strings.Cut(kv, "=")
-		if name == "CLAUDECODE" || strings.HasPrefix(name, "CONTINUAL_LEARNING_") ||
-			strings.HasPrefix(name, "CLAUDE_") && name != "CLAUDE_CONFIG_DIR" {
-			continue
-		}
-		env = append(env, kv)
-	}
-	return append(env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "ENABLE_CLAUDEAI_MCP_SERVERS=false")
-}
-
 // runSession runs one headless session in project, resuming the session
 // with id resume if it is not empty, and returns the events the recording
 // plugin saved.
@@ -299,17 +278,6 @@ func removeTranscripts(t *testing.T, home string, s session) {
 			t.Error(err)
 		}
 	})
-}
-
-// removeInlinePluginData removes, when the test ends, the empty data folder
-// that --plugin-dir creates, if it did not exist before.
-func removeInlinePluginData(t *testing.T, home string) {
-	t.Helper()
-	dir := filepath.Join(home, ".claude", "plugins", "data", "continual-learning-inline")
-	if _, err := os.Stat(dir); err == nil {
-		return
-	}
-	t.Cleanup(func() { _ = os.Remove(dir) })
 }
 
 var uuidPattern = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)

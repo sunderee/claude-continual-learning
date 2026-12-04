@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "learnings": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/continual-learning",
+      "args": ["mcp"],
+      "alwaysLoad": true
+    }
+  }
+}
