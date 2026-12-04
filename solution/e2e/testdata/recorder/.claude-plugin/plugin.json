@@ -1,0 +1,5 @@
+{
+  "name": "continual-learning",
+  "version": "0.0.0",
+  "description": "Records the hook events Claude Code sends, for continual-learning's tests. It has the real plugin's name and tool server name, so recorded tool names match."
+}

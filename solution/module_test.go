@@ -181,12 +181,13 @@ func testPackageBase(importPath string) string {
 }
 
 // TestBuildUsesOnlyStandardLibrary checks every package the build and the
-// tests load, with and without the e2e build tag. A package outside the
-// standard library and this module means code was copied in or vendored.
+// tests load, with no build tag and with the e2e or record tag. A package
+// outside the standard library and this module means code was copied in or
+// vendored.
 // go list reads the sources in a subprocess, which the test cache cannot
 // see, so make test runs with -count=1.
 func TestBuildUsesOnlyStandardLibrary(t *testing.T) {
-	for _, tags := range []string{"", "e2e"} {
+	for _, tags := range []string{"", "e2e", "record"} {
 		t.Run("tags="+tags, func(t *testing.T) {
 			var stderr bytes.Buffer
 			cmd := exec.CommandContext(t.Context(), "go", "list", "-tags", tags, "-deps", "-test",
