@@ -1,0 +1,211 @@
+#!/bin/sh
+# The continual-learning launcher. Claude Code runs it for every hook event
+# and to start the tool server. It finds the program for this plugin's
+# VERSION and runs it with the same arguments, stdin and stdout:
+#
+#   1. If CONTINUAL_LEARNING_BIN is set, it names the program to run.
+#   2. Otherwise the program waits in a cache: ${CLAUDE_PLUGIN_DATA}/bin/<version>/,
+#      or .cache/<version>/ in the plugin folder when that variable is unset.
+#   3. If it is not there yet, it is downloaded from GitHub Releases with
+#      curl or wget, checked against checksums.txt, and moved into place.
+#   4. If that fails and Go is installed, it is built from the source here.
+#   5. If nothing works, the launcher prints one line saying why and exits 0,
+#      so the session carries on without the plugin. At session start it
+#      also tells Claude that the plugin is inactive.
+#
+# After a failure it waits 10 minutes before trying again, so a session with
+# no network is not slowed down on every hook call.
+#
+# It is POSIX sh, and is tested under dash and bash 3.2. It needs uname,
+# mkdir, mv, rm, chmod, cat and find, curl or wget, and sha256sum or shasum.
+# docs/technical-spec.md, "Distribution and the launcher".
+
+readme=https://github.com/sunderee/claude-continual-learning#readme
+releases=https://github.com/sunderee/claude-continual-learning/releases/download
+role=${1-}
+tmp=
+
+# give_up prints why the plugin cannot run, and exits 0. At session start it
+# also tells Claude, through the hook's answer. Every reason is one line of
+# plain text with no quotes or backslashes, so it is safe inside JSON.
+give_up() {
+	printf 'continual-learning: the plugin is inactive: %s. See %s\n' "$1" "$readme" >&2
+	if [ "$role" = hook ]; then
+		case $(cat) in
+		*'"hook_event_name":"SessionStart"'* | *'"hook_event_name": "SessionStart"'*)
+			printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' \
+				"The continual-learning plugin is inactive in this session, so no learnings are loaded and its tools do not work: $1. Tell the user, and point them at $readme to fix it."
+			;;
+		esac
+	fi
+	exit 0
+}
+
+# 1. The override, for development and tests.
+if [ -n "${CONTINUAL_LEARNING_BIN-}" ]; then
+	if [ -f "$CONTINUAL_LEARNING_BIN" ] && [ -x "$CONTINUAL_LEARNING_BIN" ]; then
+		exec "$CONTINUAL_LEARNING_BIN" "$@"
+	fi
+	give_up 'CONTINUAL_LEARNING_BIN does not name a program that can run'
+fi
+
+# The plugin folder is the one above this script's.
+case $0 in
+/*) here=${0%/*} ;;
+*/*) here=$PWD/${0%/*} ;;
+*) give_up 'it cannot tell which folder the plugin is in, because it was not started by its path' ;;
+esac
+root=${here%/*}
+
+# VERSION holds one line, MAJOR.MINOR.PATCH, and nothing else.
+read_version() {
+	IFS= read -r version || [ -n "$version" ] || return 1
+	IFS= read -r extra && return 1
+	[ -z "$extra" ]
+}
+is_number() {
+	case $1 in
+	0) return 0 ;;
+	'' | 0* | *[!0123456789]*) return 1 ;;
+	esac
+}
+version_ok() {
+	case $version in
+	*[!0123456789.]*) return 1 ;;
+	*.*.*) ;;
+	*) return 1 ;;
+	esac
+	rest=${version#*.}
+	is_number "${version%%.*}" && is_number "${rest%%.*}" && is_number "${rest#*.}"
+}
+version=
+extra=
+if ! { [ -f "$root/VERSION" ] && read_version 2>/dev/null <"$root/VERSION" && version_ok; }; then
+	give_up 'the VERSION file in the plugin folder does not hold a version such as 1.2.3'
+fi
+
+case $(uname -sm 2>/dev/null) in
+'Darwin arm64') asset=continual-learning_darwin_arm64 ;;
+'Darwin x86_64') asset=continual-learning_darwin_amd64 ;;
+'Linux x86_64' | 'Linux amd64') asset=continual-learning_linux_amd64 ;;
+'Linux aarch64' | 'Linux arm64') asset=continual-learning_linux_arm64 ;;
+*) give_up 'there is no program for this platform, only for macOS and Linux on arm64 and x86-64' ;;
+esac
+
+# 2. The cache. This is the path nearly every call takes.
+if [ -n "${CLAUDE_PLUGIN_DATA-}" ]; then
+	cache=$CLAUDE_PLUGIN_DATA/bin/$version
+else
+	cache=$root/.cache/$version
+fi
+bin=$cache/$asset
+if [ -f "$bin" ] && [ -x "$bin" ]; then
+	exec "$bin" "$@"
+fi
+
+# After a failure, wait. The marker holds the reason, which is shown again
+# if it is still plain text.
+failed=$cache/failed
+if [ -f "$failed" ] && [ -n "$(find "$failed" -mmin -10 2>/dev/null)" ]; then
+	reason=
+	IFS= read -r reason 2>/dev/null <"$failed"
+	case $reason in
+	'' | *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\ .,:\(\)/_-]*)
+		reason='it could not get its program' ;;
+	esac
+	give_up "$reason when it last tried, less than 10 minutes ago; it tries again 10 minutes after that"
+fi
+
+mkdir -p "$cache" 2>/dev/null || give_up 'it cannot make the folder it keeps its program in'
+tmp=$cache/.part.$$
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# 3. The download. It sets why when it fails.
+download() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		hasher='sha256sum'
+	elif command -v shasum >/dev/null 2>&1; then
+		hasher='shasum -a 256'
+	else
+		why='there is no sha256sum or shasum to check it with'
+		return 1
+	fi
+	want=
+	if [ -f "$root/checksums.txt" ]; then
+		while IFS= read -r line || [ -n "$line" ]; do
+			case $line in
+			*"  $asset") want=${line%"  $asset"} ;;
+			esac
+		done <"$root/checksums.txt"
+	fi
+	case $want in
+	*[!0123456789abcdef]*) want= ;;
+	esac
+	if [ "${#want}" -ne 64 ]; then
+		why="checksums.txt has no checksum for $asset"
+		return 1
+	fi
+	url=${CONTINUAL_LEARNING_DOWNLOAD_URL:-$releases}/v$version/$asset
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL --connect-timeout 10 --max-time 60 -o "$tmp" "$url" >/dev/null 2>&1
+	elif command -v wget >/dev/null 2>&1; then
+		wget -q -T 30 -O "$tmp" "$url" >/dev/null 2>&1
+	else
+		why='there is no curl or wget to download it with'
+		return 1
+	fi || {
+		why="the download of $asset $version failed"
+		return 1
+	}
+	got=$($hasher <"$tmp") || {
+		why='its checksum could not be computed'
+		return 1
+	}
+	if [ "${got%% *}" != "$want" ]; then
+		why='the downloaded file does not match its checksum'
+		return 1
+	fi
+}
+
+# 4. The build from source. It sets why when it fails.
+build() {
+	if ! command -v go >/dev/null 2>&1; then
+		why='Go is not installed'
+		return 1
+	fi
+	if [ ! -f "$root/go.mod" ]; then
+		why='the plugin folder has no source'
+		return 1
+	fi
+	if ! (cd "$root" && GOTOOLCHAIN=local GOENV=off GOFLAGS= CGO_ENABLED=0 \
+		go build -trimpath -buildvcs=false -ldflags '-s -w -buildid=' -o "$tmp" ./cmd/continual-learning) >/dev/null 2>&1; then
+		why='the build failed, perhaps because the installed Go is too old'
+		return 1
+	fi
+}
+
+why=
+if download; then
+	ok=yes
+else
+	download_why=$why
+	if build; then
+		ok=yes
+	else
+		ok=no
+		reason="its program could not be downloaded ($download_why) or built from source ($why)"
+	fi
+fi
+if [ "$ok" = yes ]; then
+	if chmod 755 "$tmp" && mv -f "$tmp" "$bin"; then
+		rm -f "$failed"
+		exec "$bin" "$@"
+	fi
+	reason='it could not put its program in place'
+fi
+
+# 5. Nothing worked.
+rm -f "$tmp"
+printf '%s\n' "$reason" 2>/dev/null >"$failed"
+give_up "$reason"

@@ -36,7 +36,7 @@ SHA256 := $(if $(shell command -v sha256sum 2>/dev/null),sha256sum,shasum -a 256
 # How long each fuzz target runs in make fuzz.
 FUZZTIME ?= 20s
 
-.PHONY: build cross checksums test lint fmt-check vet golangci-lint staticcheck govulncheck fuzz e2e record-payloads release-prep clean
+.PHONY: build cross checksums test lint fmt-check vet golangci-lint staticcheck govulncheck fuzz e2e record-payloads release-prep release-verify clean
 
 build:
 	CGO_ENABLED=0 $(GO) build $(BUILD_FLAGS) -o $(DIST)/$(BINARY) ./cmd/$(BINARY)
@@ -67,6 +67,12 @@ checksums: cross
 # reaches the script through the environment, never through a command line.
 release-prep:
 	@MAKE='$(MAKE)' DIST='$(DIST)' sh scripts/release-prep.sh
+
+# TAG=vx.y.z make release-verify builds the four binaries again and fails
+# unless TAG names VERSION and their checksums equal checksums.txt. The
+# release workflow runs it before it publishes anything.
+release-verify:
+	@MAKE='$(MAKE)' DIST='$(DIST)' sh scripts/release-verify.sh
 
 # -count=1: some tests read files through the go command, which the test
 # cache does not track, so a cached result could be stale.

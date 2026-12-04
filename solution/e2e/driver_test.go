@@ -29,12 +29,13 @@ const serverName = "plugin:continual-learning:learnings"
 
 // Set up once by TestMain.
 var (
-	claudePath string
-	plugins    = map[bool]string{} // a copy of the plugin, by whether it has its hooks
+	claudePath  string
+	programPath string              // the program built from this module
+	plugins     = map[bool]string{} // a copy of the plugin, by whether it has its hooks
 )
 
-// TestMain builds the plugin once, runs the scenarios and prints each
-// scenario's pass rate.
+// TestMain builds the program and the plugin once, runs the scenarios and
+// prints each scenario's pass rate.
 func TestMain(m *testing.M) {
 	os.Exit(runMain(m))
 }
@@ -55,6 +56,12 @@ func runMain(m *testing.M) int {
 		return 1
 	}
 	defer os.RemoveAll(root)
+	programPath = filepath.Join(root, "program", "continual-learning")
+	build := exec.CommandContext(context.Background(), "go", "build", "-o", programPath, "../cmd/continual-learning")
+	if out, err := build.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: go build: %v\n%s", err, out)
+		return 1
+	}
 	for _, hooks := range []bool{true, false} {
 		dir, err := makePlugin(root, hooks)
 		if err != nil {
@@ -105,12 +112,12 @@ func checkTempDir() error {
 	}
 }
 
-// makePlugin makes a copy of the plugin in root, with the program built in
-// at bin/continual-learning, where the launcher will be, and with its hooks
-// only if hooks is true.
+// makePlugin makes a copy of the plugin in root, with its real launcher
+// and with its hooks only if hooks is true. The program is not in it: the
+// sessions name programPath in CONTINUAL_LEARNING_BIN.
 func makePlugin(root string, hooks bool) (string, error) {
 	dir := filepath.Join(root, "plugin")
-	files := []string{".claude-plugin/plugin.json", ".mcp.json"}
+	files := []string{".claude-plugin/plugin.json", ".mcp.json", "bin/continual-learning"}
 	if hooks {
 		files = append(files, "hooks/hooks.json")
 	} else {
@@ -125,13 +132,13 @@ func makePlugin(root string, hooks bool) (string, error) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			return "", err
 		}
-		if err := os.WriteFile(path, data, 0o600); err != nil {
+		mode := os.FileMode(0o600)
+		if strings.HasPrefix(name, "bin/") {
+			mode = 0o700 // Claude Code runs the launcher without a shell
+		}
+		if err := os.WriteFile(path, data, mode); err != nil {
 			return "", err
 		}
-	}
-	build := exec.CommandContext(context.Background(), "go", "build", "-o", filepath.Join(dir, "bin", "continual-learning"), "../cmd/continual-learning")
-	if out, err := build.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("go build: %w\n%s", err, out)
 	}
 	return dir, nil
 }
@@ -144,6 +151,10 @@ type scenario struct {
 	repeat  int  // how many times it runs; 3 when zero
 	need    int  // how many runs must pass; all of them when zero
 	noHooks bool // load the plugin without its hooks, as a control
+	// program is what CONTINUAL_LEARNING_BIN names in its sessions:
+	// programPath when empty. A scenario whose program cannot run expects
+	// the plugin to be inactive, and its tool server not to connect.
+	program string
 	play    func(r *run)
 }
 
@@ -219,7 +230,9 @@ func (r *run) session(prompt string) *report {
 		"--debug-file", debugLog,
 		"-p", prompt)
 	cmd.Dir = r.project
-	cmd.Env = childEnv()
+	// The real launcher runs the program built from this module, so a
+	// session never downloads a release.
+	cmd.Env = append(childEnv(), "CONTINUAL_LEARNING_BIN="+cmp.Or(r.scenario.program, programPath))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	runErr := cmd.Run()
@@ -241,8 +254,10 @@ func (r *run) session(prompt string) *report {
 	switch {
 	case bytes.Contains(debug, []byte("session's scratchpad")):
 		r.fatalf("session %d: Claude Code took the project for a scratchpad and skipped its instruction files", r.sessions)
-	case rep.servers[serverName] != "connected":
+	case r.scenario.program == "" && rep.servers[serverName] != "connected":
 		r.fatalf("session %d: the plugin's tool server is %q, not connected", r.sessions, rep.servers[serverName])
+	case r.scenario.program != "" && rep.servers[serverName] == "connected":
+		r.fatalf("session %d: the plugin's tool server connected without its program", r.sessions)
 	case !r.scenario.noHooks && !bytes.Contains(debug, []byte("(plugin continual-learning@inline) finished with status 0")):
 		r.fatalf("session %d: no hook of the plugin ran", r.sessions)
 	case rep.isError:

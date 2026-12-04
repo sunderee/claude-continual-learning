@@ -18,7 +18,8 @@ Checked on Claude Code 2.1.336, macOS. "Probe" means one or two headless session
 | Tools from a plugin's MCP server are loaded lazily unless the server is marked `"alwaysLoad": true` in `.mcp.json`. Without the flag, Claude did not call ours from its description alone (0 of 2), and when told to call it, it ran a tool search first (2 of 2). With the flag, the session waits for the server, at most the 5-second connect timeout, and Claude called the tool without a search (5 of 5). The per-tool `_meta` key `anthropic/alwaysLoad` did not make the session wait (a search first in 1 of 2). | Probe, docs |
 | A `PreToolUse` hook that returns `allow` for our own tool removes the permission prompt. In a headless session with no tools allowed, the call runs with the hook and is denied without it. | Probe, e2e test |
 | Installing from a marketplace copies only the plugin folder and runs no build step. `--plugin-dir` loads the folder in place. | Docs |
-| `bin/` in a plugin is on the PATH of Claude's shell tool, not of hook commands. Hooks get `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA`. | Docs, probe |
+| `bin/` in a plugin is on the PATH of Claude's shell tool, not of hook commands. Hooks and the tool server both get `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA` and `CLAUDE_PROJECT_DIR`. | Docs, probe |
+| macOS runs `#!/bin/sh` scripts with bash 3.2. | Probe |
 | The transcript file format is internal and changes between versions. We never read it. | Docs |
 | A stand-in Go binary is about 3 MB per platform, rebuilds to identical bytes, and answers in about 20 ms. | Probe |
 | A third-party plugin name cannot start with `claude-`, `anthropic-`, `anthropics-` or `cc-plugin-`: `claude plugin validate` rejects it. A marketplace name and a plugin's `displayName` may contain "Claude". | Docs, `claude plugin validate` |
@@ -72,6 +73,8 @@ solution/
     state/       the local state folder
     gitx/        calls to git
     cli/         commands for the person
+  scripts/       release-prep.sh, release-verify.sh, and releasenotes/,
+                 which writes a release's notes
   e2e/           tests with a real Claude (build tag e2e), and the
                  hook payload recorder (build tag record)
   evals/         cases for claude plugin eval
@@ -98,12 +101,14 @@ The decision: release binaries come from GitHub Releases, and a machine with Go 
 On each call the launcher:
 
 1. Uses the binary named by `CONTINUAL_LEARNING_BIN` if that is set. Development and tests use this.
-2. Otherwise looks for the binary of `VERSION` in the cache: `${CLAUDE_PLUGIN_DATA}/bin/<version>/`, or `.cache/` inside the plugin folder when that variable is unset.
-3. If it is missing, downloads `continual-learning_<os>_<arch>` for that version from the repository's GitHub Releases with `curl` or `wget`, verifies its SHA-256 against `checksums.txt`, and moves it into place atomically.
-4. If the download fails and `go` is on the PATH, builds from the source in the plugin folder.
-5. If nothing works, prints one line saying why and exits 0. The session carries on without the plugin, and the session-start message says it is inactive and points at the README.
+2. Otherwise reads `VERSION`, which must be one line of `MAJOR.MINOR.PATCH`, maps `uname -sm` to one of the four targets, and looks for `continual-learning_<os>_<arch>` in the cache: `${CLAUDE_PLUGIN_DATA}/bin/<version>/`, or `.cache/<version>/` inside the plugin folder when that variable is unset. Nearly every call ends here, having started one process, `uname`, before the program.
+3. If it is missing, downloads it for that version from the repository's GitHub Releases with `curl` or `wget`, verifies its SHA-256 against its line in `checksums.txt` with `sha256sum` or `shasum`, and moves it into place atomically. Each launcher downloads into a file of its own, so launchers that start together all run the program and leave one copy. A file that fails the check is deleted and never run.
+4. If the download fails and `go` is on the PATH, builds from the source in the plugin folder. It uses the installed Go only (`GOTOOLCHAIN=local`), so a hook call never downloads a toolchain.
+5. If nothing works, prints one line saying why and exits 0. The session carries on without the plugin. During a `SessionStart` hook the launcher also answers with context that tells Claude the plugin is inactive, why, and where the README is. It notes the failure in the cache and, for the next 10 minutes, gives up at once instead of trying again, so a session with no network is not slowed down on every hook call.
 
-Builds are reproducible: `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `-ldflags "-s -w -buildid="`, and a pinned toolchain in `go.mod`. The `toolchain` line is only a minimum, so release builds set `GOTOOLCHAIN` to it. They also override every setting of the caller's that changes the bytes: `GOFLAGS` and the go env file (`GOENV=off`, because an empty `GOFLAGS` falls back to that file), `GOEXPERIMENT`, and the `GOAMD64` and `GOARM64` levels. Tests build the four binaries again on a stand-in for another machine (another folder, home, user, `GOPATH` and build cache, a dirty git tree, and each of those settings set to change the bytes) and require the same checksums. A release works like this. `make release-prep VERSION=x.y.z` checks the version, bumps it in `VERSION` and in `plugin.json`, which a test keeps equal, builds the four binaries and writes `checksums.txt` in the format `sha256sum -c` and `shasum -a 256 -c` read. If any step fails, it puts the three files back. That commit is tagged. The release workflow rebuilds from the tag, refuses to publish unless its checksums equal the committed ones, and uploads the binaries. A reviewer can therefore check that a downloaded binary is the source they read.
+The launcher is POSIX sh. Its tests run it under `dash` and under `bash` 3.2, which is what runs it on macOS, with a `PATH` that holds only the tools each case allows, against a local HTTP server that `CONTINUAL_LEARNING_DOWNLOAD_URL` points it at.
+
+Builds are reproducible: `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `-ldflags "-s -w -buildid="`, and a pinned toolchain in `go.mod`. The `toolchain` line is only a minimum, so release builds set `GOTOOLCHAIN` to it. They also override every setting of the caller's that changes the bytes: `GOFLAGS` and the go env file (`GOENV=off`, because an empty `GOFLAGS` falls back to that file), `GOEXPERIMENT`, and the `GOAMD64` and `GOARM64` levels. Tests build the four binaries again on a stand-in for another machine (another folder, home, user, `GOPATH` and build cache, a dirty git tree, and each of those settings set to change the bytes) and require the same checksums. A release works like this. `make release-prep VERSION=x.y.z` checks the version, bumps it in `VERSION` and in `plugin.json`, which a test keeps equal, builds the four binaries and writes `checksums.txt` in the format `sha256sum -c` and `shasum -a 256 -c` read. If any step fails, it puts the three files back. That commit is tagged. The release workflow runs `make release-verify`, which checks that the tag names `VERSION`, rebuilds from the tag and fails unless its checksums equal the committed ones. Only then does it upload the binaries and `checksums.txt`. A reviewer can therefore check that a downloaded binary is the source they read.
 
 Targets: `darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`.
 
@@ -294,19 +299,21 @@ Tests are written before the code they cover. Every issue names its positive, ne
 | Contract | The program speaks Claude Code's hook protocol | Real hook payloads, recorded with `make record-payloads`, replayed against the built binary as a subprocess; golden outputs |
 | Git integration | End conditions and provenance | Real repositories created in temporary folders |
 | Tool server | The MCP protocol handling and each tool | Requests written to the server over in-process pipes, the requests Claude Code sent in a real session replayed, and one run of the built binary over real stdio |
-| Launcher | Download, checksum, fallback | The script run under `dash` and `bash` against a local HTTP server; wrong checksum, missing tool and offline cases |
+| Launcher | Download, checksum, fallback | The script run under `dash` and `bash` against a local HTTP server, with only the tools each case allows on the PATH: the first run and the cache, the override, each downloader and checksum tool, unsupported platforms, no network with and without Go, wrong, truncated and HTML downloads, a missing checksum, eight launchers racing, odd `VERSION` files and plugin paths, the wait after a failure, and a stop in the middle of a download |
+| Release | A tag publishes only what its source builds | `make release-verify` on a copy of the module: it passes on the source its `checksums.txt` came from, and fails for a tag that does not name `VERSION`, a changed checksum, a changed source and a missing `checksums.txt`. The release notes program has table tests and a fuzz target |
 | Adversarial | Secrets, guard evasion, tampering, hostile ledger | Corpora kept as test data: secret formats and disguises, command variants, attempts to edit the ledger through other tools, oversized and malformed ledgers, concurrent writers |
 | End to end | The scenarios in the product spec | A Go test driver that runs real `claude -p` sessions the way `try-plugin` does, several sessions per scenario in one temporary project, each scenario repeated; asserts on the ledger, on the denials Claude Code reports and on the answer, prints a pass rate per scenario, and keeps the project and logs of each failed run |
 | Evals | The plugin changes outcomes | `claude plugin eval` cases with its with-and-without comparison |
 
-Unit, fuzz, contract, integration, launcher and adversarial tests run in CI on every push. End-to-end tests and evals need a Claude login and use real model calls, so they run locally before each release.
+Unit, fuzz, contract, integration, launcher, release and adversarial tests run in CI on every push. End-to-end tests and evals need a Claude login and use real model calls, so they run locally before each release.
 
 Rules for the end-to-end driver, learned from probes:
 
 - The test project must live outside any Claude scratchpad, or its `CLAUDE.md` is not loaded.
 - No folder above the project may hold a `CLAUDE.md`, because Claude Code finds one by walking up. The driver checks both before the first session.
 - The child process must not inherit the parent session's environment markers.
-- Before a scenario's own checks, every session is checked: the plugin's tool server connected, one of its hooks ran, and the session did not end in an error. A run also fails if the program wrote to `errors.log`.
+- Sessions run the plugin's real launcher, with `CONTINUAL_LEARNING_BIN` naming the program the driver builds, so nothing is downloaded. A scenario may name a program that cannot run, to see the plugin inactive.
+- Before a scenario's own checks, every session is checked: the plugin's tool server connected (or did not, when the program cannot run), one of its hooks ran, and the session did not end in an error. A run also fails if the program wrote to `errors.log`.
 - A scenario built to fail runs with the suite and must fail every run, for the reason it checks, so the driver cannot pass vacuously.
 
 The stream parser the driver uses has its own tests, on a recorded stream, and these run in CI.
@@ -316,11 +323,11 @@ The stream parser the driver uses has its own tests, on a recorded stream, and t
 GitHub Actions, using only actions published by GitHub and pinned to commit hashes.
 
 - `ci`: formatting, `go vet`, `golangci-lint`, `staticcheck`, `govulncheck`, tests with `-race` on Linux and macOS, a short fuzz run per target, the zero-dependency test, the launcher tests, the reproducible-build tests, a cross-build of all four targets, a job that requires Linux and macOS to have built the same four binaries, and the starter's `./check`. Each check is a `make` target, so CI and a laptop run the same commands. The tools are installed with `go install` at versions pinned in the workflow. `./check` runs with Claude Code installed, so it validates the plugin; until the README replaces the challenge brief, its README FAIL is the only one CI accepts.
-- `release`: on a `v*` tag, rebuild, compare with `checksums.txt`, publish the binaries with `gh release create`.
+- `release`: on a `v*` tag, `make release-verify` checks that the tag names `VERSION`, rebuilds and compares with `checksums.txt`. Then `gh release create` publishes the binaries and `checksums.txt`, with notes that `scripts/releasenotes` writes from the issues closed since the previous release, grouped by milestone. A test checks that the workflow verifies before it publishes, and that every action in every workflow is one of GitHub's, pinned to a commit hash.
 
 ## Known limits
 
-- A first run with no network and no Go leaves the plugin inactive.
+- A first run with no network and no Go leaves the plugin inactive. The launcher tries again 10 minutes later.
 - A squash-merged branch cannot be proven merged; the plugin asks.
 - Guards match text. A command built at run time, or hidden inside a script file, is not caught.
 - High-entropy detection will sometimes refuse a harmless hash. The message says how to restate it.

@@ -1,0 +1,72 @@
+# Publishes a release when a v* tag is pushed. It builds the four binaries
+# again from the tagged source and publishes nothing unless the tag names
+# VERSION and their checksums equal the committed checksums.txt. The notes
+# list the issues closed since the previous release, by milestone.
+# docs/technical-spec.md, "CI and releases".
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # to create the release and upload its files
+      issues: read # to list the issues closed since the previous release
+    defaults:
+      run:
+        # Naming bash makes GitHub run it with -e and -o pipefail.
+        shell: bash
+        working-directory: solution
+    env:
+      # Read from the environment, never pasted into a script.
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: solution/go.mod
+          # A release builds with nothing a cache could have brought in.
+          cache: false
+
+      - name: Build the four binaries and compare them with checksums.txt
+        run: make release-verify
+
+      - name: Write the release notes
+        run: |
+          since="$(gh release list --exclude-drafts --json tagName,publishedAt \
+            --jq '[.[] | select(.tagName != env.TAG)][0].publishedAt // ""')"
+          gh issue list --state closed --limit 1000 \
+            --json number,title,milestone,closedAt,stateReason > "$RUNNER_TEMP/closed.json"
+          go run ./scripts/releasenotes -version "${TAG#v}" -since "$since" \
+            < "$RUNNER_TEMP/closed.json" > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Publish the binaries and checksums.txt
+        run: |
+          gh release create "$TAG" --verify-tag \
+            --title "Claude Continual Learning ${TAG#v}" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            dist/continual-learning_darwin_amd64 \
+            dist/continual-learning_darwin_arm64 \
+            dist/continual-learning_linux_amd64 \
+            dist/continual-learning_linux_arm64 \
+            checksums.txt

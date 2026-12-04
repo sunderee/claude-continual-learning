@@ -1,2 +1,5 @@
 # Build output of make build and make release-prep.
 /dist/
+
+# The launcher's cache when Claude Code gives it no data folder.
+/.cache/
