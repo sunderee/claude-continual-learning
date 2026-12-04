@@ -1,0 +1,140 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// releaseVersion reads VERSION at the module root, the file the binary embeds.
+func releaseVersion(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "VERSION"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+func TestRun(t *testing.T) {
+	version := releaseVersion(t)
+	tests := []struct {
+		name       string
+		args       []string
+		wantCode   int
+		wantStdout string // exact; checked only when wantUsage is empty
+		wantUsage  string // "stdout" or "stderr": where the usage text must appear
+		wantStderr string // a substring stderr must contain
+	}{
+		// Positive.
+		{name: "version", args: []string{"version"}, wantCode: 0, wantStdout: version + "\n"},
+		{name: "help", args: []string{"help"}, wantCode: 0, wantUsage: "stdout"},
+		{name: "-h", args: []string{"-h"}, wantCode: 0, wantUsage: "stdout"},
+		{name: "--help", args: []string{"--help"}, wantCode: 0, wantUsage: "stdout"},
+
+		// Negative.
+		{name: "no command", args: nil, wantCode: 2, wantUsage: "stderr"},
+		{name: "unknown command", args: []string{"frobnicate"}, wantCode: 2, wantUsage: "stderr", wantStderr: `unknown command "frobnicate"`},
+		{name: "commands are case-sensitive", args: []string{"VERSION"}, wantCode: 2, wantUsage: "stderr", wantStderr: `unknown command "VERSION"`},
+		{name: "version with an argument", args: []string{"version", "extra"}, wantCode: 2, wantStderr: "version takes no arguments"},
+		{name: "empty command", args: []string{""}, wantCode: 2, wantUsage: "stderr", wantStderr: `unknown command ""`},
+
+		// Adversarial: a command name is echoed quoted, so it cannot write
+		// terminal escapes or fake lines into the person's terminal.
+		{name: "escape sequence in command", args: []string{"\x1b[2J\x1b[31mred"}, wantCode: 2, wantUsage: "stderr", wantStderr: `unknown command "\x1b[2J\x1b[31mred"`},
+		{name: "newline in command", args: []string{"x\nversion"}, wantCode: 2, wantUsage: "stderr", wantStderr: `unknown command "x\nversion"`},
+		{name: "invalid UTF-8 in command", args: []string{"\xff\xfe"}, wantCode: 2, wantUsage: "stderr", wantStderr: `unknown command "\xff\xfe"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(tt.args, &stdout, &stderr)
+			if code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
+			}
+			switch tt.wantUsage {
+			case "stdout":
+				if stdout.String() != usage {
+					t.Errorf("stdout = %q, want the usage text", stdout.String())
+				}
+			case "stderr":
+				if !strings.Contains(stderr.String(), usage) {
+					t.Errorf("stderr = %q, want it to contain the usage text", stderr.String())
+				}
+				if stdout.Len() > 0 {
+					t.Errorf("stdout = %q, want nothing on a usage error", stdout.String())
+				}
+			default:
+				if stdout.String() != tt.wantStdout {
+					t.Errorf("stdout = %q, want %q", stdout.String(), tt.wantStdout)
+				}
+			}
+			if !strings.Contains(stderr.String(), tt.wantStderr) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), tt.wantStderr)
+			}
+			if tt.wantCode == 0 && stderr.Len() > 0 {
+				t.Errorf("stderr = %q, want nothing on success", stderr.String())
+			}
+			if strings.ContainsAny(stderr.String(), "\x1b\r\x00") {
+				t.Errorf("stderr holds a raw control character: %q", stderr.String())
+			}
+		})
+	}
+}
+
+// failingWriter stands in for a closed stdout, such as a pipe whose reader exited.
+type failingWriter struct{}
+
+var errClosed = errors.New("write on closed pipe")
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errClosed }
+
+func TestRunVersionReportsWriteFailure(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := run([]string{"version"}, failingWriter{}, &stderr); code != 1 {
+		t.Errorf("exit code = %d, want 1 when stdout cannot be written", code)
+	}
+	if !strings.Contains(stderr.String(), errClosed.Error()) {
+		t.Errorf("stderr = %q, want it to name the write error", stderr.String())
+	}
+}
+
+// TestBinary builds the command with the release flags from
+// docs/technical-spec.md and runs it, so the test covers the real binary,
+// including the VERSION file embedded at build time.
+func TestBinary(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "continual-learning")
+	build := exec.CommandContext(t.Context(), "go", "build",
+		"-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=", "-o", bin, ".")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+
+	t.Run("version", func(t *testing.T) {
+		cmd := exec.CommandContext(t.Context(), bin, "version")
+		cmd.Env = []string{} // the version needs nothing from the environment
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s version: %v: %s", bin, err, stderr.String())
+		}
+		if want := releaseVersion(t) + "\n"; string(out) != want {
+			t.Errorf("stdout = %q, want %q", out, want)
+		}
+	})
+
+	t.Run("no command", func(t *testing.T) {
+		cmd := exec.CommandContext(t.Context(), bin)
+		err := cmd.Run()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+			t.Errorf("run with no command: err = %v, want exit code 2", err)
+		}
+	})
+}
