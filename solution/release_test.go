@@ -548,6 +548,50 @@ func TestWorkflowsPinActions(t *testing.T) {
 	}
 }
 
+// TestCIRunners: only the macOS entry of the go job may leave GitHub's
+// runners, for the self-hosted runner whose label the repository variable
+// MACOS_RUNNER holds, and setup-go's cache is off exactly there. Every other
+// job runs on GitHub's ubuntu-latest: ./check installs Claude Code globally,
+// and must never do that on someone's machine. docs/technical-spec.md, "CI
+// and releases".
+func TestCIRunners(t *testing.T) {
+	t.Parallel()
+	const (
+		macOS   = "    runs-on: ${{ matrix.os == 'macos-latest' && vars.MACOS_RUNNER || matrix.os }}"
+		github  = "    runs-on: ubuntu-latest"
+		noCache = "          cache: ${{ !(matrix.os == 'macos-latest' && vars.MACOS_RUNNER) }}"
+	)
+	for file, want := range map[string]map[string]int{
+		"ci.yml":      {macOS: 1, github: 2, noCache: 1},
+		"release.yml": {github: 1},
+	} {
+		data, err := os.ReadFile(filepath.Join(workflowsDir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]int{}
+		for line := range strings.Lines(string(data)) {
+			line = strings.TrimRight(line, "\n")
+			if strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			if strings.Contains(line, "runs-on:") || strings.Contains(line, "MACOS_RUNNER") {
+				got[line]++
+			}
+		}
+		for line, n := range got {
+			if want[line] != n {
+				t.Errorf("%s holds %q %d times, want %d", file, line, n, want[line])
+			}
+		}
+		for line, n := range want {
+			if got[line] != n {
+				t.Errorf("%s holds %q %d times, want %d", file, line, got[line], n)
+			}
+		}
+	}
+}
+
 // TestReleaseWorkflow: the release workflow runs on v* tags, with no
 // permission it does not need, and publishes only after release-verify.
 func TestReleaseWorkflow(t *testing.T) {
