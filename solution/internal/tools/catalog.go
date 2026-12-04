@@ -1,0 +1,123 @@
+package tools
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// Names Claude Code builds the full tool names from.
+const (
+	PluginName = "continual-learning"
+	ServerName = "learnings"
+
+	// prefix starts the name Claude Code gives each of the server's tools,
+	// as in mcp__plugin_continual-learning_learnings__remember.
+	prefix = "mcp__plugin_" + PluginName + "_" + ServerName + "__"
+)
+
+// IsOwn reports whether name is the full name of one of the plugin's own
+// tools. The match is exact: a tool with the same short name from another
+// server or plugin is not ours.
+func IsOwn(name string) bool {
+	short, ok := strings.CutPrefix(name, prefix)
+	return ok && slices.ContainsFunc(catalog, func(t Tool) bool { return t.Name == short })
+}
+
+// Catalog returns the plugin's tools in the order Claude sees them.
+func Catalog() []Tool {
+	return slices.Clone(catalog)
+}
+
+var catalog = []Tool{
+	{
+		Name: "remember",
+		Description: "Record a decision, rule or lesson in the project's ledger, LEARNINGS.md, so that later sessions get it where it applies. " +
+			"Use it when the person states one, or when a failure showed how this project works. Record one learning per call, in the person's terms. " +
+			"Never put an email address, a secret or a credential in any field.",
+		InputSchema: `{
+			"type": "object",
+			"properties": {
+				"kind": {"type": "string", "enum": ["decision", "rule", "lesson"], "description": "decision: a choice that was made; rule: something to always or never do; lesson: what a failure taught."},
+				"statement": {"type": "string", "description": "The learning in one sentence."},
+				"why": {"type": "string", "description": "The reason behind it, from what was said."},
+				"said_by": {"type": "string", "description": "The name of the person the remark came from, if one was named. Leave it out to use the git user. A name only, never an email address."},
+				"applies_to": {"type": "string", "description": "Where it applies: everywhere, paths <globs>, commands <patterns> or tasks <keywords>."},
+				"until": {"type": "string", "description": "What ends it, if anything: date <YYYY-MM-DD>, branch <name> is merged, tag <glob> exists, path <p> exists, path <p> is gone, or a condition in double quotes that only a person can confirm."},
+				"refs": {"type": "array", "items": {"type": "string"}, "description": "Files or commands the learning mentions, used to notice when it goes stale."},
+				"supersedes": {"type": "string", "description": "The id of the learning this one replaces, such as L-k7q2m9."}
+			},
+			"required": ["kind", "statement", "why", "applies_to"],
+			"additionalProperties": false
+		}`,
+		Call: notBuilt("remember"),
+	},
+	{
+		Name: "end",
+		Description: "End an active learning when its condition is met or the person says it no longer applies. " +
+			"It moves to the ended list with the date and the reason and is no longer delivered; recall still finds it.",
+		InputSchema: `{
+			"type": "object",
+			"properties": {
+				"id": {"type": "string", "description": "The id of the learning, such as L-k7q2m9."},
+				"reason": {"type": "string", "description": "Why it ended, in one sentence."}
+			},
+			"required": ["id", "reason"],
+			"additionalProperties": false
+		}`,
+		Idempotent: true,
+		Call:       notBuilt("end"),
+	},
+	{
+		Name: "recall",
+		Description: "Find learnings in the project's ledger by text, by a path or by a shell command, with who said each one, when and why. " +
+			"Ended learnings are included and marked. Use it before answering why the project does something, and before going against something that looks deliberate.",
+		InputSchema: `{
+			"type": "object",
+			"properties": {
+				"query": {"type": "string", "description": "Words to look for in the statement, the reason and the names."},
+				"path": {"type": "string", "description": "A path relative to the project root; finds the learnings that apply to it."},
+				"command": {"type": "string", "description": "A shell command; finds the learnings that apply to it."}
+			},
+			"additionalProperties": false
+		}`,
+		ReadOnly:   true,
+		Idempotent: true,
+		Call:       notBuilt("recall"),
+	},
+	{
+		Name: "guard",
+		Description: "Attach a guard to a rule, so that an action the rule forbids is stopped with the rule as the reason. " +
+			"In remind mode, the first matching action in a session is stopped once. In block mode, every matching action is denied. " +
+			"Switch a rule to block when the person says it keeps being broken.",
+		InputSchema: `{
+			"type": "object",
+			"properties": {
+				"id": {"type": "string", "description": "The id of the rule, such as L-k7q2m9."},
+				"mode": {"type": "string", "enum": ["remind", "block"], "description": "remind: stop the first matching action in each session; block: deny every matching action."}
+			},
+			"required": ["id", "mode"],
+			"additionalProperties": false
+		}`,
+		Idempotent: true,
+		Call:       notBuilt("guard"),
+	},
+	{
+		Name: "audit",
+		Description: "Check the project's instruction files and the ledger for references to files or commands that no longer exist, likely duplicates, and files over their line budget. " +
+			"Returns each finding with its file and line, so you can propose the edit to the person.",
+		InputSchema: `{"type": "object", "properties": {}, "additionalProperties": false}`,
+		ReadOnly:    true,
+		Idempotent:  true,
+		Call:        notBuilt("audit"),
+	},
+}
+
+// notBuilt is the handler of a tool whose issue is not done yet.
+func notBuilt(name string) func(context.Context, jsontext.Value) (string, error) {
+	return func(context.Context, jsontext.Value) (string, error) {
+		return "", fmt.Errorf("%s is not built yet in this version of the plugin", name)
+	}
+}

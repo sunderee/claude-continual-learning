@@ -54,8 +54,9 @@ func TestToolsNeedNoPermission(t *testing.T) {
 			if reached == tt.wantDenial {
 				t.Errorf("the tool returned %q; reached the server = %v, want %v", s.results[recallTool], reached, !tt.wantDenial)
 			}
-			if _, err := os.Stat(filepath.Join(project, ".claude", "continual-learning", "errors.log")); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("the program logged errors in %s", project)
+			logged, err := os.ReadFile(filepath.Join(project, ".claude", "continual-learning", "errors.log"))
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the program logged errors (%v):\n%s", err, logged)
 			}
 		})
 	}
@@ -145,34 +146,42 @@ func runStream(t *testing.T, claude, plugin, project, prompt string) stream {
 	scanner.Buffer(nil, 16<<20)
 	for scanner.Scan() {
 		var m struct {
-			Type    string `json:"type"`
-			Message struct {
-				Content []struct {
-					Type      string         `json:"type"`
-					ID        string         `json:"id"`
-					Name      string         `json:"name"`
-					ToolUseID string         `json:"tool_use_id"`
-					Content   jsontext.Value `json:"content"`
-				} `json:"content"`
-			} `json:"message"`
+			Type string `json:"type"`
+			// A conversation turn for assistant and user lines; text on
+			// some system lines.
+			Message           jsontext.Value `json:"message"`
 			PermissionDenials []struct {
 				ToolName string `json:"tool_name"`
 			} `json:"permission_denials"`
 			Result string `json:"result"`
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &m); err != nil {
-			t.Fatalf("claude printed a line that is not JSON: %v\n%s", err, scanner.Bytes())
+			t.Fatalf("claude printed a line that is not a JSON object: %v\n%s", err, scanner.Bytes())
+		}
+		var turn struct {
+			Content []struct {
+				Type      string         `json:"type"`
+				ID        string         `json:"id"`
+				Name      string         `json:"name"`
+				ToolUseID string         `json:"tool_use_id"`
+				Content   jsontext.Value `json:"content"`
+			} `json:"content"`
+		}
+		if m.Type == "assistant" || m.Type == "user" {
+			if err := json.Unmarshal(m.Message, &turn); err != nil {
+				t.Fatalf("claude printed a %s line without a message: %v\n%s", m.Type, err, scanner.Bytes())
+			}
 		}
 		switch m.Type {
 		case "assistant":
-			for _, c := range m.Message.Content {
+			for _, c := range turn.Content {
 				if c.Type == "tool_use" {
 					s.toolUses = append(s.toolUses, c.Name)
 					names[c.ID] = c.Name
 				}
 			}
 		case "user":
-			for _, c := range m.Message.Content {
+			for _, c := range turn.Content {
 				if c.Type == "tool_result" {
 					s.results[names[c.ToolUseID]] = resultText(c.Content)
 				}

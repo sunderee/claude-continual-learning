@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	initializeRequest = `{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"2.1.336"}}}`
+	initializeRequest = `{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"claude-code","version":"2.1.336"}}}`
 	initialized       = `{"jsonrpc":"2.0","method":"notifications/initialized"}`
 	listRequest       = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
 	callRequest       = `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"recall","arguments":{"query":"pnpm"}}}`
@@ -55,7 +55,7 @@ func checkSession(t *testing.T, lines []string) {
 	if len(lines) != 3 {
 		t.Fatalf("%d answers %q, want 3", len(lines), lines)
 	}
-	if r := parseResponse(t, lines[0]); string(r.ID) != "0" || r.Result.ProtocolVersion != "2025-06-18" {
+	if r := parseResponse(t, lines[0]); string(r.ID) != "0" || r.Result.ProtocolVersion != "2025-11-25" {
 		t.Errorf("initialize: %s", lines[0])
 	}
 	r := parseResponse(t, lines[1])

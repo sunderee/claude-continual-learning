@@ -9,6 +9,7 @@
 // The commands are:
 //
 //	hook      answer one Claude Code hook event, read from stdin
+//	mcp       serve the plugin's tools to Claude Code on stdin and stdout
 //	version   print the release version
 //	help      print this help
 package main
@@ -23,12 +24,14 @@ import (
 	"github.com/sunderee/claude-continual-learning/solution"
 	"github.com/sunderee/claude-continual-learning/solution/internal/hook"
 	"github.com/sunderee/claude-continual-learning/solution/internal/state"
+	"github.com/sunderee/claude-continual-learning/solution/internal/tools"
 )
 
 const usage = `Usage: continual-learning <command>
 
 Commands:
   hook      answer one Claude Code hook event, read from stdin
+  mcp       serve the plugin's tools to Claude Code on stdin and stdout
   version   print the release version
   help      print this help
 `
@@ -49,6 +52,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	case "hook":
 		runHook(rest, stdin, stdout, stderr, getenv)
 		return 0
+	case "mcp":
+		return runMCP(rest, stdin, stdout, stderr, getenv)
 	case "version":
 		if len(rest) > 0 {
 			fmt.Fprintln(stderr, "continual-learning: version takes no arguments")
@@ -78,17 +83,40 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 // no answer. Claude Code shows a hook's stderr only in its debug log when
 // the exit code is 0.
 func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) {
-	logTo := stderr
-	if project := getenv("CLAUDE_PROJECT_DIR"); project != "" {
-		logTo = fallback{state.NewErrorLog(project), stderr}
-	}
-	log := slog.New(slog.NewTextHandler(logTo, nil)).With("version", solution.Version())
+	log := newLog(stderr, getenv)
 	if len(args) > 0 {
 		log.Error("hook failed", "err", "hook takes no arguments")
 		return
 	}
-	d := hook.Dispatcher{Log: log}
+	d := hook.Dispatcher{Handlers: handlers(), Log: log}
 	d.Run(context.Background(), stdin, stdout)
+}
+
+// runMCP serves the plugin's tools until Claude Code closes stdin, and
+// returns the exit code. Claude Code starts it once per session.
+func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+	if len(args) > 0 {
+		fmt.Fprintln(stderr, "continual-learning: mcp takes no arguments")
+		return 2
+	}
+	log := newLog(stderr, getenv)
+	server := tools.Server{Name: tools.PluginName, Version: solution.Version(), Tools: tools.Catalog(), Log: log}
+	if err := server.Serve(context.Background(), stdin, stdout); err != nil {
+		log.Error("tool server stopped", "err", err)
+		return 1
+	}
+	return 0
+}
+
+// newLog returns the log of the roles Claude Code starts: the project's
+// errors.log, or stderr when there is no project or the file cannot be
+// written.
+func newLog(stderr io.Writer, getenv func(string) string) *slog.Logger {
+	logTo := stderr
+	if project := getenv("CLAUDE_PROJECT_DIR"); project != "" {
+		logTo = fallback{state.NewErrorLog(project), stderr}
+	}
+	return slog.New(slog.NewTextHandler(logTo, nil)).With("version", solution.Version())
 }
 
 // fallback writes to w, or to other when w fails.

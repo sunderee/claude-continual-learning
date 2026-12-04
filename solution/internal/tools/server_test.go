@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -65,7 +67,7 @@ func start(t *testing.T, tools []Tool) *session {
 	server := &Server{Name: "continual-learning", Version: "1.2.3", Tools: tools, Log: slog.New(slog.NewTextHandler(s.log, nil))}
 	go func() {
 		err := server.Serve(context.Background(), inR, outW)
-		outW.Close()
+		_ = outW.Close() // a pipe's Close never fails
 		s.served <- err
 	}()
 	go func() {
@@ -81,7 +83,7 @@ func start(t *testing.T, tools []Tool) *session {
 			}
 		}
 	}()
-	t.Cleanup(func() { inW.Close() })
+	t.Cleanup(func() { _ = inW.Close() })
 	return s
 }
 
@@ -148,7 +150,7 @@ func (s *session) alive() {
 // what Serve returned.
 func (s *session) close() error {
 	s.t.Helper()
-	s.stdin.Close()
+	_ = s.stdin.Close()
 	select {
 	case err := <-s.served:
 		return err
@@ -167,13 +169,13 @@ func decode[T any](t *testing.T, v jsontext.Value) T {
 	return out
 }
 
-const initialize = `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"2.1.336"}}`
+const initialize = `{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"claude-code","version":"2.1.336"}}`
 
 func TestInitialize(t *testing.T) {
 	tests := []struct {
 		name, params, wantVersion string
 	}{
-		{"the version Claude Code sends", initialize, "2025-06-18"},
+		{"the version Claude Code sends", initialize, "2025-11-25"},
 		{"a newer version is echoed", `{"protocolVersion":"2026-11-01","capabilities":{},"clientInfo":{"name":"x","version":"1"}}`, "2026-11-01"},
 		{"no version given", `{"capabilities":{}}`, DefaultProtocolVersion},
 		{"no params", "", DefaultProtocolVersion},
@@ -386,6 +388,8 @@ func TestBadMessages(t *testing.T) {
 		{"too deep to parse", `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"a":` + strings.Repeat("[", 100_000) + strings.Repeat("]", 100_000) + `}}`, codeParseError, "null"},
 		{"an unknown method", `{"jsonrpc":"2.0","id":"x","method":"resources/list"}`, codeMethodNotFound, `"x"`},
 		{"params that are not an object", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[1]}`, codeInvalidParams, "1"},
+		{"params that are a list", `{"jsonrpc":"2.0","id":1,"method":"ping","params":[]}`, codeInvalidParams, "1"},
+		{"params that are a string", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":"2025-11-25"}`, codeInvalidParams, "1"},
 		{"a call with no name", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}`, codeInvalidParams, "1"},
 		{"an unknown tool", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"forget","arguments":{}}}`, codeInvalidParams, "1"},
 		{"another server's tool name", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcp__plugin_continual-learning_learnings__remember"}}`, codeInvalidParams, "1"},
@@ -552,4 +556,137 @@ func FuzzServe(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestServeRefusesBadTools: a catalog mistake stops the server before it
+// answers anything, rather than showing Claude a broken tool.
+func TestServeRefusesBadTools(t *testing.T) {
+	call := func(context.Context, jsontext.Value) (string, error) { return "", nil }
+	schema := `{"type":"object","additionalProperties":false}`
+	tests := []struct {
+		name  string
+		tools []Tool
+	}{
+		{"two tools with one name", []Tool{{Name: "a", InputSchema: schema, Call: call}, {Name: "a", InputSchema: schema, Call: call}}},
+		{"a tool with no name", []Tool{{InputSchema: schema, Call: call}}},
+		{"a tool with no handler", []Tool{{Name: "a", InputSchema: schema}}},
+		{"a schema that is not JSON", []Tool{{Name: "a", InputSchema: `{"type":`, Call: call}}},
+		{"a schema that is not an object", []Tool{{Name: "a", InputSchema: `"object"`, Call: call}}},
+		{"no schema", []Tool{{Name: "a", Call: call}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			s := &Server{Tools: tt.tools}
+			if err := s.Serve(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"), &out); err == nil {
+				t.Error("Serve = nil, want an error")
+			}
+			if out.Len() > 0 {
+				t.Errorf("the server answered %q", out.String())
+			}
+		})
+	}
+}
+
+func TestServeStopsWhenTheContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out bytes.Buffer
+	s := &Server{Tools: Catalog()}
+	if err := s.Serve(ctx, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"), &out); !errors.Is(err, context.Canceled) {
+		t.Errorf("Serve = %v, want context.Canceled", err)
+	}
+}
+
+// TestClaudeCodeSession replays what Claude Code 2.1.336 sent the tool
+// server in a real session, in testdata/claude-code-session.jsonl. It first
+// asks for server/discover, from MCP 2026-07-28, and on "method not found"
+// falls back to initialize with 2025-11-25. That answer is expected, so it
+// is not logged.
+func TestClaudeCodeSession(t *testing.T) {
+	data, err := os.ReadFile("testdata/claude-code-session.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, logged bytes.Buffer
+	s := &Server{Name: "continual-learning", Version: "1.2.3", Tools: Catalog(), Log: slog.New(slog.NewTextHandler(&logged, nil))}
+	if err := s.Serve(context.Background(), bytes.NewReader(data), &out); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+	var answers []reply
+	for line := range strings.Lines(out.String()) {
+		var r reply
+		if err := json.Unmarshal([]byte(line), &r, json.RejectUnknownMembers(true)); err != nil {
+			t.Fatalf("the server wrote %q: %v", line, err)
+		}
+		answers = append(answers, r)
+	}
+	if len(answers) != 4 {
+		t.Fatalf("%d answers, want 4:\n%s", len(answers), out.String())
+	}
+	if r := answers[0]; string(r.ID) != `"server-discover-probe-1"` || r.Error == nil || r.Error.Code != codeMethodNotFound {
+		t.Errorf("server/discover: %+v, want method not found", r)
+	}
+	if got := decode[struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}](t, answers[1].Result); string(answers[1].ID) != "0" || got.ProtocolVersion != "2025-11-25" {
+		t.Errorf("initialize: id %s, version %q", answers[1].ID, got.ProtocolVersion)
+	}
+	if got := decode[struct {
+		Tools []listed `json:"tools"`
+	}](t, answers[2].Result); string(answers[2].ID) != "1" || len(got.Tools) != 5 {
+		t.Errorf("tools/list: id %s, %d tools", answers[2].ID, len(got.Tools))
+	}
+	if got := decode[toolResult](t, answers[3].Result); string(answers[3].ID) != "2" || !got.IsError || !strings.Contains(got.text(), "not built yet") {
+		t.Errorf("tools/call: id %s, %+v", answers[3].ID, got)
+	}
+	if logged.Len() > 0 {
+		t.Errorf("log = %q, want nothing", logged.String())
+	}
+}
+
+// endless is a reader of n bytes of 'a' and then a newline, made up as it
+// is read, so that the test itself holds none of it.
+type endless struct{ n int }
+
+func (e *endless) Read(p []byte) (int, error) {
+	if e.n < 0 {
+		return 0, io.EOF
+	}
+	if e.n == 0 {
+		p[0] = '\n'
+		e.n--
+		return 1, nil
+	}
+	k := min(len(p), e.n)
+	for i := range k {
+		p[i] = 'a'
+	}
+	e.n -= k
+	return k, nil
+}
+
+// TestLongLineIsNotHeld: a line of 64 MiB is answered with an error while
+// the server holds at most MaxMessage of it, and the next message is
+// answered as usual.
+func TestLongLineIsNotHeld(t *testing.T) {
+	var out bytes.Buffer
+	s := &Server{Tools: Catalog()}
+	in := io.MultiReader(&endless{n: 64 << 20}, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if err := s.Serve(context.Background(), in, &out); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+	runtime.ReadMemStats(&after)
+	// Growing a slice to MaxMessage in steps allocates about five times
+	// MaxMessage in all; holding the whole line would take hundreds of MiB.
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 8*MaxMessage {
+		t.Errorf("the server allocated %d MiB reading a 64 MiB line; want at most %d MiB", allocated>>20, 8*MaxMessage>>20)
+	}
+	want := `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"the message is larger than 4194304 bytes"}}` + "\n" +
+		`{"jsonrpc":"2.0","id":1,"result":{}}` + "\n"
+	if out.String() != want {
+		t.Errorf("output = %q, want %q", out.String(), want)
+	}
 }
