@@ -292,7 +292,7 @@ Two rules for the end-to-end driver, learned from the probe: the test project mu
 
 GitHub Actions, using only actions published by GitHub and pinned to commit hashes.
 
-- `ci`: formatting, `go vet`, `golangci-lint`, `staticcheck`, `govulncheck`, tests with `-race` on Linux and macOS, a short fuzz run per target, the zero-dependency test, the launcher tests, a cross-build of all four targets built twice and compared, and the starter's `./check`.
+- `ci`: formatting, `go vet`, `golangci-lint`, `staticcheck`, `govulncheck`, tests with `-race` on Linux and macOS, a short fuzz run per target, the zero-dependency test, the launcher tests, a cross-build of all four targets built twice and compared, and the starter's `./check`. Each check is a `make` target, so CI and a laptop run the same commands. The tools are installed with `go install` at versions pinned in the workflow. `./check` runs with Claude Code installed, so it validates the plugin; until the README replaces the challenge brief, its README FAIL is the only one CI accepts.
 - `release`: on a `v*` tag, rebuild, compare with `checksums.txt`, publish the binaries with `gh release create`.
 
 ## Known limits
