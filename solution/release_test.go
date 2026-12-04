@@ -1,0 +1,408 @@
+package solution_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// releaseNames are the four release binaries, in the order checksums.txt lists them.
+var releaseNames = []string{
+	"continual-learning_darwin_amd64",
+	"continual-learning_darwin_arm64",
+	"continual-learning_linux_amd64",
+	"continual-learning_linux_arm64",
+}
+
+// checksumLine is one line of checksums.txt, as sha256sum and shasum -a 256
+// print it and check it.
+var checksumLine = regexp.MustCompile(`\A([0-9a-f]{64})  (\S+)\z`)
+
+func skipIfShort(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("builds the release targets; run without -short")
+	}
+}
+
+// copyModule copies the module, without its build output, into a new folder
+// at sub below t.TempDir, and returns that folder.
+func copyModule(t *testing.T, sub string) string {
+	t.Helper()
+	dst := filepath.Join(t.TempDir(), sub)
+	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path == "dist" {
+				return filepath.SkipDir
+			}
+			return os.MkdirAll(filepath.Join(dst, path), 0o755)
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", path)
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dst, path), data, info.Mode().Perm())
+	})
+	if err != nil {
+		t.Fatalf("copying the module: %v", err)
+	}
+	return dst
+}
+
+// runMake runs make -s in dir and returns its combined output. env is added
+// to the test's environment, minus anything an outer make passes down.
+func runMake(t *testing.T, dir string, env []string, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "make", append([]string{"-s"}, args...)...)
+	cmd.Dir = dir
+	for _, kv := range os.Environ() {
+		key, _, _ := strings.Cut(kv, "=")
+		switch key {
+		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "VERSION", "DIST":
+			continue
+		}
+		cmd.Env = append(cmd.Env, kv)
+	}
+	cmd.Env = append(cmd.Env, env...) // the last value of a key wins
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// readChecksums parses a checksums.txt, checks that it lists exactly the four
+// release binaries in order and that each hash is that of the file in dist,
+// and returns the hashes by name.
+func readChecksums(t *testing.T, path, dist string) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasSuffix(raw, []byte("\n")) {
+		t.Fatalf("%s does not end in a newline", path)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	sums := make(map[string]string, len(lines))
+	var names []string
+	for _, line := range lines {
+		m := checksumLine.FindStringSubmatch(line)
+		if m == nil {
+			t.Fatalf("%s: line %q is not \"<sha256>  <name>\"", path, line)
+		}
+		sums[m[2]] = m[1]
+		names = append(names, m[2])
+	}
+	if !slices.Equal(names, releaseNames) {
+		t.Fatalf("%s lists %q, want %q", path, names, releaseNames)
+	}
+	for _, name := range names {
+		data, err := os.ReadFile(filepath.Join(dist, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != sums[name] {
+			t.Fatalf("%s: the hash for %s does not match the file", path, name)
+		}
+	}
+	return sums
+}
+
+// buildChecksums runs make cross checksums in dir with extra environment
+// variables, into a fresh output folder, and returns the checked hashes.
+func buildChecksums(t *testing.T, dir string, env []string) map[string]string {
+	t.Helper()
+	dist := t.TempDir()
+	if out, err := runMake(t, dir, env, "cross", "checksums", "DIST="+dist); err != nil {
+		t.Fatalf("make cross checksums in %s: %v\n%s", dir, err, out)
+	}
+	return readChecksums(t, filepath.Join(dist, "checksums.txt"), dist)
+}
+
+func assertSameChecksums(t *testing.T, got, want map[string]string) {
+	t.Helper()
+	for _, name := range releaseNames {
+		if got[name] != want[name] {
+			t.Errorf("%s: sha256 %s, want %s", name, got[name], want[name])
+		}
+	}
+}
+
+// emptyBuildCache makes go compile everything again instead of reusing what
+// an earlier build left in the cache.
+func emptyBuildCache(t *testing.T) []string {
+	t.Helper()
+	return []string{"GOCACHE=" + t.TempDir()}
+}
+
+// otherMachine stands in for another person's machine: another home folder,
+// user name, temporary folder, GOPATH and empty build cache, plus Go settings
+// that would change the binaries if a release build let them through.
+func otherMachine(t *testing.T) []string {
+	t.Helper()
+	root := t.TempDir()
+	dirs := map[string]string{}
+	for _, name := range []string{"home", "tmp", "gopath", "gocache"} {
+		dirs[name] = filepath.Join(root, name)
+		if err := os.Mkdir(dirs[name], 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	goenv := filepath.Join(root, "go.env")
+	if err := os.WriteFile(goenv, []byte("GOFLAGS=-gcflags=all=-l\nGOAMD64=v2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return []string{
+		"HOME=" + dirs["home"],
+		"USER=someone-else",
+		"LOGNAME=someone-else",
+		"TMPDIR=" + dirs["tmp"],
+		"GOPATH=" + dirs["gopath"],
+		"GOCACHE=" + dirs["gocache"],
+		"GOENV=" + goenv,
+		"GOFLAGS=-gcflags=all=-N",
+		"GOAMD64=v3",
+		"GOARM64=v8.2",
+		"CGO_ENABLED=1",
+		"GOTOOLCHAIN=local",
+	}
+}
+
+// git runs git in dir without the user's or the system's git configuration.
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
+// TestReleaseBuildsAreReproducible proves that the release binaries depend on
+// the source and nothing else: docs/technical-spec.md, "Distribution and the launcher".
+func TestReleaseBuildsAreReproducible(t *testing.T) {
+	skipIfShort(t)
+	t.Parallel()
+	want := buildChecksums(t, ".", nil)
+
+	t.Run("built again with an empty build cache", func(t *testing.T) {
+		t.Parallel()
+		assertSameChecksums(t, buildChecksums(t, ".", emptyBuildCache(t)), want)
+	})
+
+	t.Run("built on another machine from a dirty git tree", func(t *testing.T) {
+		t.Parallel()
+		dir := copyModule(t, filepath.Join("somewhere", "else", "entirely", "solution"))
+		git(t, dir, "init", "-q")
+		git(t, dir, "add", "-A")
+		git(t, dir, "-c", "user.name=Someone Else", "-c", "user.email=someone@example.invalid",
+			"-c", "commit.gpgsign=false", "commit", "-q", "-m", "a commit of its own")
+		// One tracked file changed and one untracked file added.
+		if err := os.WriteFile(filepath.Join(dir, ".golangci.yml"), []byte("# edited\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("not committed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		assertSameChecksums(t, buildChecksums(t, dir, otherMachine(t)), want)
+	})
+}
+
+// TestReleaseChecksumsFollowTheSource is the negative case: a build that
+// ignored its source would pass the test above.
+func TestReleaseChecksumsFollowTheSource(t *testing.T) {
+	skipIfShort(t)
+	t.Parallel()
+	base := buildChecksums(t, ".", nil)
+
+	nextDigit := func(_ *testing.T, b []byte) []byte {
+		out := bytes.Clone(b)
+		out[0] = '0' + (out[0]-'0'+1)%10
+		return out
+	}
+	tests := []struct {
+		name   string
+		file   string
+		change func(*testing.T, []byte) []byte
+	}{
+		{"one byte of Go source", "cmd/continual-learning/main.go", func(t *testing.T, b []byte) []byte {
+			const from, to = "print the release version", "print the release versioN"
+			if bytes.Count(b, []byte(from)) != 1 {
+				t.Fatalf("main.go no longer holds %q once; pick another byte to change", from)
+			}
+			return bytes.Replace(b, []byte(from), []byte(to), 1)
+		}},
+		{"one byte of VERSION", "VERSION", nextDigit},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := copyModule(t, "solution")
+			path := filepath.Join(dir, tt.file)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, tt.change(t, data), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got := buildChecksums(t, dir, nil)
+			for _, name := range releaseNames {
+				if got[name] == base[name] {
+					t.Errorf("%s: sha256 unchanged after changing %s", name, tt.file)
+				}
+			}
+		})
+	}
+}
+
+// moduleFiles reads the files release-prep may change, keyed by path; a
+// missing file is recorded as nil.
+func moduleFiles(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	files := map[string][]byte{}
+	for _, name := range []string{"VERSION", ".claude-plugin/plugin.json", "checksums.txt"} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		files[name] = data
+	}
+	return files
+}
+
+func assertFilesUnchanged(t *testing.T, dir string, before map[string][]byte) {
+	t.Helper()
+	for name, data := range moduleFiles(t, dir) {
+		if !bytes.Equal(data, before[name]) {
+			t.Errorf("%s changed:\nbefore %q\nafter  %q", name, before[name], data)
+		}
+	}
+}
+
+func TestReleasePrep(t *testing.T) {
+	skipIfShort(t)
+	t.Parallel()
+	dir := copyModule(t, "solution")
+	before := moduleFiles(t, dir)
+	oldVersion := strings.TrimSpace(string(before["VERSION"]))
+
+	if out, err := runMake(t, dir, nil, "release-prep", "VERSION=9.8.7"); err != nil {
+		t.Fatalf("make release-prep VERSION=9.8.7: %v\n%s", err, out)
+	}
+	after := moduleFiles(t, dir)
+
+	if got := string(after["VERSION"]); got != "9.8.7\n" {
+		t.Errorf("VERSION = %q, want %q", got, "9.8.7\n")
+	}
+	// plugin.json changes in its version and nowhere else.
+	oldField, newField := `"version": "`+oldVersion+`"`, `"version": "9.8.7"`
+	if n := bytes.Count(before[".claude-plugin/plugin.json"], []byte(oldField)); n != 1 {
+		t.Fatalf("plugin.json holds %s %d times, want once", oldField, n)
+	}
+	want := bytes.Replace(before[".claude-plugin/plugin.json"], []byte(oldField), []byte(newField), 1)
+	if got := after[".claude-plugin/plugin.json"]; !bytes.Equal(got, want) {
+		t.Errorf("plugin.json =\n%s\nwant\n%s", got, want)
+	}
+
+	dist := filepath.Join(dir, "dist")
+	readChecksums(t, filepath.Join(dir, "checksums.txt"), dist)
+	if distSums, err := os.ReadFile(filepath.Join(dist, "checksums.txt")); err != nil || !bytes.Equal(distSums, after["checksums.txt"]) {
+		t.Errorf("checksums.txt differs from dist/checksums.txt (read error: %v)", err)
+	}
+
+	host := "continual-learning_" + runtime.GOOS + "_" + runtime.GOARCH
+	if !slices.Contains(releaseNames, host) {
+		t.Skipf("no release binary for %s/%s to run", runtime.GOOS, runtime.GOARCH)
+	}
+	out, err := exec.CommandContext(t.Context(), filepath.Join(dist, host), "version").Output()
+	if err != nil {
+		t.Fatalf("%s version: %v", host, err)
+	}
+	if string(out) != "9.8.7\n" {
+		t.Errorf("%s version = %q, want %q", host, out, "9.8.7\n")
+	}
+}
+
+func TestReleasePrepRejectsBadVersions(t *testing.T) {
+	t.Parallel()
+	dir := copyModule(t, "solution")
+	before := moduleFiles(t, dir)
+
+	check := func(t *testing.T, out string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Errorf("release-prep succeeded; output:\n%s", out)
+		}
+		if !strings.Contains(out, "VERSION must be") {
+			t.Errorf("output does not explain the VERSION rule:\n%s", out)
+		}
+		assertFilesUnchanged(t, dir, before)
+		for _, leftover := range []string{"dist", "pwned"} {
+			if _, err := os.Stat(filepath.Join(dir, leftover)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s exists after a refused release-prep (stat error: %v)", leftover, err)
+			}
+		}
+	}
+
+	bad := []string{
+		"", "v1.2.3", "1.2", "1.2.3.4", "01.2.3", "1.02.3", "1.2.03",
+		"1.2.3-rc1", "1.2.3+meta", " 1.2.3", "1.2.3 ", "1.2.3\n", "1.2.3\n4.5.6",
+		"../1.2.3", "１.2.3",
+		// Shell syntax must reach no shell.
+		`1.2.3"; touch pwned; "`, "1.2.3;touch pwned", "`touch pwned`", "$(touch pwned)",
+	}
+	for _, version := range bad {
+		t.Run(fmt.Sprintf("%q", version), func(t *testing.T) {
+			out, err := runMake(t, dir, nil, "release-prep", "VERSION="+version)
+			check(t, out, err)
+		})
+	}
+	t.Run("VERSION not given", func(t *testing.T) {
+		out, err := runMake(t, dir, nil, "release-prep")
+		check(t, out, err)
+	})
+}
+
+func TestReleasePrepRestoresFilesWhenTheBuildFails(t *testing.T) {
+	t.Parallel()
+	dir := copyModule(t, "solution")
+	// An earlier release's checksums must survive a failed run too.
+	if err := os.WriteFile(filepath.Join(dir, "checksums.txt"), []byte("from an earlier release\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	broken := "package main\n\nfunc broken() { undefinedFunction() }\n"
+	if err := os.WriteFile(filepath.Join(dir, "cmd", "continual-learning", "broken.go"), []byte(broken), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := moduleFiles(t, dir)
+
+	out, err := runMake(t, dir, nil, "release-prep", "VERSION=9.8.7")
+	if err == nil {
+		t.Fatalf("release-prep succeeded with source that does not compile:\n%s", out)
+	}
+	if !strings.Contains(out, "as they were") {
+		t.Errorf("output does not say the files were restored:\n%s", out)
+	}
+	assertFilesUnchanged(t, dir, before)
+}
