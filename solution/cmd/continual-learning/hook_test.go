@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json/v2"
 	"errors"
 	"os"
 	"os/exec"
@@ -42,6 +43,19 @@ func errorLog(t *testing.T, project string) string {
 	return string(data)
 }
 
+// allow is the answer that lets a tool call run without a permission
+// prompt.
+const allow = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}` + "\n"
+
+// wantAnswer returns what the hook must print for a recorded event. The one
+// call of the plugin's own tool is allowed; nothing else gets an answer yet.
+func wantAnswer(file string) string {
+	if filepath.Base(file) == "pre-tool-use-mcp.json" {
+		return allow
+	}
+	return ""
+}
+
 func env(vars map[string]string) func(string) string {
 	return func(name string) string { return vars[name] }
 }
@@ -65,8 +79,8 @@ func TestRunHook(t *testing.T) {
 			project := t.TempDir()
 			var stdout, stderr bytes.Buffer
 			code := run([]string{"hook"}, bytes.NewReader(input), &stdout, &stderr, env(map[string]string{"CLAUDE_PROJECT_DIR": project}))
-			if code != 0 || stdout.Len() > 0 || stderr.Len() > 0 {
-				t.Errorf("%s: exit %d, stdout %q, stderr %q; want 0 and no output", filepath.Base(file), code, stdout.String(), stderr.String())
+			if want := wantAnswer(file); code != 0 || stdout.String() != want || stderr.Len() > 0 {
+				t.Errorf("%s: exit %d, stdout %q, stderr %q; want 0 and stdout %q", filepath.Base(file), code, stdout.String(), stderr.String(), want)
 			}
 			if entries, _ := os.ReadDir(project); len(entries) > 0 {
 				t.Errorf("%s: the hook wrote into the project with nothing to log", filepath.Base(file))
@@ -125,9 +139,62 @@ func TestRunHook(t *testing.T) {
 	}
 }
 
-// execHook runs the binary's hook role on input in project and returns how
-// long it took and the process state.
-func execHook(t *testing.T, bin, project string, input []byte) (time.Duration, *os.ProcessState) {
+// TestHookAllowsOwnTools: a call of one of the plugin's five tools runs
+// without a permission prompt; a tool with the same short name from another
+// server or plugin gets no answer, so Claude Code asks as usual.
+func TestHookAllowsOwnTools(t *testing.T) {
+	recorded, err := os.ReadFile(filepath.Join(payloadDir, "pre-tool-use-mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var event map[string]any
+	if err := json.Unmarshal(recorded, &event); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		tool    string
+		allowed bool
+	}{
+		{"mcp__plugin_continual-learning_learnings__remember", true},
+		{"mcp__plugin_continual-learning_learnings__end", true},
+		{"mcp__plugin_continual-learning_learnings__recall", true},
+		{"mcp__plugin_continual-learning_learnings__guard", true},
+		{"mcp__plugin_continual-learning_learnings__audit", true},
+
+		{"mcp__learnings__remember", false},
+		{"mcp__plugin_other_learnings__remember", false},
+		{"mcp__plugin_continual-learning_other__remember", false},
+		{"mcp__plugin_continual-learning_learnings__forget", false},
+		{"remember", false},
+		{"Bash", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.tool, func(t *testing.T) {
+			event["tool_name"] = tt.tool
+			input, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			project := t.TempDir()
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"hook"}, bytes.NewReader(input), &stdout, &stderr, env(map[string]string{"CLAUDE_PROJECT_DIR": project}))
+			want := ""
+			if tt.allowed {
+				want = allow
+			}
+			if code != 0 || stdout.String() != want || stderr.Len() > 0 {
+				t.Errorf("exit %d, stdout %q, stderr %q; want 0 and stdout %q", code, stdout.String(), stderr.String(), want)
+			}
+			if log := errorLog(t, project); log != "" {
+				t.Errorf("errors.log = %q, want none", log)
+			}
+		})
+	}
+}
+
+// execHook runs the binary's hook role on input in project and returns what
+// it printed, how long it took and the process state.
+func execHook(t *testing.T, bin, project string, input []byte) (string, time.Duration, *os.ProcessState) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), bin, "hook")
 	cmd.Env = []string{"CLAUDE_PROJECT_DIR=" + project}
@@ -137,10 +204,10 @@ func execHook(t *testing.T, bin, project string, input []byte) (time.Duration, *
 	start := time.Now()
 	err := cmd.Run()
 	elapsed := time.Since(start)
-	if err != nil || stdout.Len() > 0 || stderr.Len() > 0 {
-		t.Fatalf("hook: err %v, stdout %q, stderr %q; want exit 0 and no output", err, stdout.String(), stderr.String())
+	if err != nil || stderr.Len() > 0 {
+		t.Fatalf("hook: err %v, stderr %q; want exit 0 and nothing on stderr", err, stderr.String())
 	}
-	return elapsed, cmd.ProcessState
+	return stdout.String(), elapsed, cmd.ProcessState
 }
 
 // maxRSS returns the most memory the process held, in bytes, and whether
@@ -179,7 +246,10 @@ func TestHookContract(t *testing.T) {
 		project := t.TempDir()
 		var times []time.Duration
 		for range 3 {
-			elapsed, _ := execHook(t, bin, project, input)
+			out, elapsed, _ := execHook(t, bin, project, input)
+			if want := wantAnswer(file); out != want {
+				t.Errorf("%s: stdout %q, want %q", filepath.Base(file), out, want)
+			}
 			times = append(times, elapsed)
 		}
 		best := slices.Min(times)
@@ -205,7 +275,10 @@ func TestHookContractHostileInput(t *testing.T) {
 	for name, input := range hostile {
 		t.Run(name, func(t *testing.T) {
 			project := t.TempDir()
-			_, state := execHook(t, bin, project, []byte(input))
+			out, _, state := execHook(t, bin, project, []byte(input))
+			if out != "" {
+				t.Errorf("stdout %q, want nothing", out)
+			}
 			if log := errorLog(t, project); strings.Count(log, "\n") != 1 {
 				t.Errorf("errors.log = %q, want one line", log)
 			}

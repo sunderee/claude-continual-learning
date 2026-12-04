@@ -41,6 +41,7 @@ func TestRun(t *testing.T) {
 		{name: "unknown command", args: []string{"frobnicate"}, wantCode: 2, wantUsage: "stderr", wantStderr: `unknown command "frobnicate"`},
 		{name: "commands are case-sensitive", args: []string{"VERSION"}, wantCode: 2, wantUsage: "stderr", wantStderr: `unknown command "VERSION"`},
 		{name: "version with an argument", args: []string{"version", "extra"}, wantCode: 2, wantStderr: "version takes no arguments"},
+		{name: "mcp with an argument", args: []string{"mcp", "extra"}, wantCode: 2, wantStderr: "mcp takes no arguments"},
 		{name: "empty command", args: []string{""}, wantCode: 2, wantUsage: "stderr", wantStderr: `unknown command ""`},
 
 		// Adversarial: a command name is echoed quoted, so it cannot write
