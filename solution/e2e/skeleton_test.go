@@ -41,6 +41,10 @@ func skeleton(name string, withHook bool) scenario {
 					r.errorf("session %d: Claude did not repeat the marker %s; it answered %q", i+1, marker, s.answer)
 				}
 			}
+			// Nobody said anything worth recording.
+			if ledger := r.ledger(); ledger != "" {
+				r.errorf("a ledger appeared:\n%s", ledger)
+			}
 		},
 	}
 }

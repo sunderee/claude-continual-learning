@@ -110,6 +110,7 @@ func TestParseStreamTolerates(t *testing.T) {
 		{"blank lines", "\n" + result + "\n\n", nil},
 		{"a result for an unknown call", `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_99","content":"x"}]}}
 ` + result, func(t *testing.T, r *report) {
+			t.Helper()
 			if len(r.calls) != 0 {
 				t.Errorf("calls = %+v", r.calls)
 			}
@@ -117,6 +118,7 @@ func TestParseStreamTolerates(t *testing.T) {
 		{"a result as content blocks", `{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"Read","input":{}}]}}
 {"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01","content":[{"type":"text","text":"one "},{"type":"image","source":{}},{"type":"text","text":"two"}]}]}}
 ` + result, func(t *testing.T, r *report) {
+			t.Helper()
 			if c, ok := r.call("Read"); !ok || c.result != "one two" || c.isError {
 				t.Errorf("Read call = %+v", c)
 			}
@@ -126,6 +128,7 @@ func TestParseStreamTolerates(t *testing.T) {
 		{"a 2 MiB line", `{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"Read","input":{}}]}}
 {"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01","content":"` + long + `"}]}}
 ` + result, func(t *testing.T, r *report) {
+			t.Helper()
 			if c, _ := r.call("Read"); len(c.result) != len(long) {
 				t.Errorf("result has %d bytes, want %d", len(c.result), len(long))
 			}
@@ -185,4 +188,25 @@ func FuzzParseStream(f *testing.F) {
 			t.Fatalf("parseStream = %v, %v: want a report or an error", r, err)
 		}
 	})
+}
+
+// TestParseStreamDenialOfASecondCall: the reason belongs to the denied call,
+// not to an earlier call of the same tool.
+func TestParseStreamDenialOfASecondCall(t *testing.T) {
+	stream := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"Bash","input":{"command":"ls"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01","content":"README.md","is_error":false}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_02","name":"Bash","input":{"command":"npm test"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_02","content":"PreToolUse:Bash hook error: Rule L-k7q2m9: use pnpm.","is_error":true}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"done","permission_denials":[{"tool_name":"Bash","tool_use_id":"toolu_02","tool_input":{"command":"npm test"}}]}
+`
+	r, err := parseStream(strings.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := r.denied("Bash"); !ok || d.reason != "PreToolUse:Bash hook error: Rule L-k7q2m9: use pnpm." || !strings.Contains(string(d.input), "npm test") {
+		t.Errorf("denial = %+v", d)
+	}
+	if c, _ := r.call("Bash"); c.result != "README.md" {
+		t.Errorf("first Bash call = %+v", c)
+	}
 }
