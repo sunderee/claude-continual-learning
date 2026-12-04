@@ -125,9 +125,9 @@ func TestRunHook(t *testing.T) {
 	}
 }
 
-// runHook runs the binary's hook role on input in project and returns how
+// execHook runs the binary's hook role on input in project and returns how
 // long it took and the process state.
-func runHook(t *testing.T, bin, project string, input []byte) (time.Duration, *os.ProcessState) {
+func execHook(t *testing.T, bin, project string, input []byte) (time.Duration, *os.ProcessState) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), bin, "hook")
 	cmd.Env = []string{"CLAUDE_PROJECT_DIR=" + project}
@@ -167,7 +167,7 @@ func TestHookContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runHook(t, bin, t.TempDir(), first)
+	execHook(t, bin, t.TempDir(), first)
 
 	const target = 50 * time.Millisecond
 	var slowest time.Duration
@@ -179,7 +179,7 @@ func TestHookContract(t *testing.T) {
 		project := t.TempDir()
 		var times []time.Duration
 		for range 3 {
-			elapsed, _ := runHook(t, bin, project, input)
+			elapsed, _ := execHook(t, bin, project, input)
 			times = append(times, elapsed)
 		}
 		best := slices.Min(times)
@@ -203,13 +203,15 @@ func TestHookContractHostileInput(t *testing.T) {
 	for name, input := range hostile {
 		t.Run(name, func(t *testing.T) {
 			project := t.TempDir()
-			_, state := runHook(t, bin, project, []byte(input))
+			_, state := execHook(t, bin, project, []byte(input))
 			if log := errorLog(t, project); strings.Count(log, "\n") != 1 {
 				t.Errorf("errors.log = %q, want one line", log)
 			}
-			if rss := maxRSS(state); rss > memoryCap {
+			rss := maxRSS(state)
+			if rss > memoryCap {
 				t.Errorf("the hook used %d MiB, over the %d MiB cap", rss>>20, memoryCap>>20)
 			}
+			t.Logf("the hook used at most %.1f MiB", float64(rss)/(1<<20))
 		})
 	}
 }

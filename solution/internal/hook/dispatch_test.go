@@ -25,10 +25,16 @@ const testBudget = 50 * time.Millisecond
 
 // run runs a Dispatcher with handlers h on input and returns what it wrote
 // to stdout and to its log.
-func run(t testing.TB, h Handlers, input io.Reader) (stdout, log string) {
-	t.Helper()
+func run(tb testing.TB, h Handlers, input io.Reader) (stdout, log string) {
+	tb.Helper()
+	return runWithin(tb, testBudget, h, input)
+}
+
+// runWithin is run with the given budget.
+func runWithin(tb testing.TB, budget time.Duration, h Handlers, input io.Reader) (stdout, log string) {
+	tb.Helper()
 	var out, logged bytes.Buffer
-	d := Dispatcher{Handlers: h, Budget: testBudget, Log: slog.New(slog.NewTextHandler(&logged, nil))}
+	d := Dispatcher{Handlers: h, Budget: budget, Log: slog.New(slog.NewTextHandler(&logged, nil))}
 	d.Run(context.Background(), input, &out)
 	return out.String(), logged.String()
 }
@@ -223,11 +229,11 @@ func TestRunFailsOpen(t *testing.T) {
 			panic(fmt.Errorf("wrapped: %w", io.ErrUnexpectedEOF))
 		}, "unexpected EOF"},
 		{"panics with nil", func(context.Context, *UserPromptSubmit) (Answer, error) {
-			panic(nil)
+			panic(nil) //nolint:govet // deliberate: Run must survive a nil panic too
 		}, "panic"},
 		{"indexes out of range", func(context.Context, *UserPromptSubmit) (Answer, error) {
 			var s []int
-			return AddContext(fmt.Sprint(s[3])), nil
+			return AddContext(fmt.Sprint(s[3])), nil //nolint:gosec,govet // deliberate: the index is out of range
 		}, "index out of range"},
 		{"hangs and ignores the context", func(context.Context, *UserPromptSubmit) (Answer, error) {
 			<-release
@@ -317,7 +323,9 @@ func TestRunPayloadSizeLimit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var seen []Event
-			_, log := run(t, answering(Answer{}, &seen), strings.NewReader(bigPrompt(tt.size)))
+			// Decoding 4 MiB with the race detector on takes longer than
+			// testBudget.
+			_, log := runWithin(t, 10*time.Second, answering(Answer{}, &seen), strings.NewReader(bigPrompt(tt.size)))
 			if got := len(seen) == 1; got != tt.handled {
 				t.Errorf("handled = %v, want %v", got, tt.handled)
 			}
@@ -429,7 +437,9 @@ func FuzzRun(f *testing.F) {
 			}
 			return Deny(e.ToolName + string(e.ToolInput)), nil
 		},
-		PostToolUse:        func(_ context.Context, e *PostToolUse) (Answer, error) { return AddContext(string(e.ToolResponse)), nil },
+		PostToolUse: func(_ context.Context, e *PostToolUse) (Answer, error) {
+			return AddContext(string(e.ToolResponse)), nil
+		},
 		PostToolUseFailure: func(_ context.Context, e *PostToolUseFailure) (Answer, error) { return AddContext(e.Error), nil },
 		Stop:               func(_ context.Context, e *Stop) (Answer, error) { return Continue(e.SessionID), nil },
 	}
@@ -465,8 +475,8 @@ type records struct {
 }
 
 func (*records) Enabled(context.Context, slog.Level) bool { return true }
-func (r *records) WithAttrs([]slog.Attr) slog.Handler    { return r }
-func (r *records) WithGroup(string) slog.Handler         { return r }
+func (r *records) WithAttrs([]slog.Attr) slog.Handler     { return r }
+func (r *records) WithGroup(string) slog.Handler          { return r }
 
 func (r *records) Handle(_ context.Context, rec slog.Record) error {
 	r.mu.Lock()
