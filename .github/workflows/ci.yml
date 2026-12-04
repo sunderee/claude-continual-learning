@@ -1,0 +1,123 @@
+# Proves on every pull request, and on every push to master, that the code is
+# formatted, vetted, linted, tested under the race detector, fuzzed and
+# buildable for all four release targets. docs/technical-spec.md, "CI and releases".
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Development tools, installed with go install at these versions. They never enter go.mod.
+  GOLANGCI_LINT_VERSION: v2.15.0
+  STATICCHECK_VERSION: 2026.2.2
+  GOVULNCHECK_VERSION: v1.10.0
+  # Claude Code, so ./check validates the plugin instead of warning that it could not.
+  CLAUDE_CODE_VERSION: 2.1.336
+
+defaults:
+  run:
+    # bash, not sh: GitHub then runs it with -e and -o pipefail.
+    shell: bash
+
+jobs:
+  go:
+    name: go (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: solution
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: solution/go.mod
+          # The module has no go.sum. The workflow file names the tool versions.
+          cache-dependency-path: |
+            solution/go.mod
+            .github/workflows/ci.yml
+
+      - name: Go is the toolchain go.mod pins
+        run: |
+          want="$(sed -n 's/^toolchain //p' go.mod)"
+          got="$(go env GOVERSION)"
+          echo "go.mod pins ${want:-nothing}; running $got"
+          test -n "$want" && test "$got" = "$want"
+
+      - name: Install the development tools
+        run: |
+          go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$GOLANGCI_LINT_VERSION"
+          go install "honnef.co/go/tools/cmd/staticcheck@$STATICCHECK_VERSION"
+          go install "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION"
+
+      - name: gofmt
+        run: make fmt-check
+
+      - name: go vet
+        run: make vet
+
+      - name: golangci-lint
+        run: make golangci-lint
+
+      - name: staticcheck
+        run: make staticcheck
+
+      - name: govulncheck
+        run: make govulncheck
+
+      - name: Tests with the race detector
+        run: make test
+
+      - name: Fuzz each target for 20 seconds
+        run: make fuzz FUZZTIME=20s
+
+      - name: Cross-build the four release targets
+        run: make cross
+
+  check:
+    name: ./check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Claude Code
+        run: npm install --global "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+
+      - name: ./check
+        run: |
+          out="$RUNNER_TEMP/check.out"
+          status=0
+          ./check > "$out" 2>&1 || status=$?
+          cat "$out"
+          # README.md stays the challenge brief until #49 replaces it, so this one
+          # FAIL is expected until then. Any other FAIL or WARN fails the job.
+          readme='  FAIL  README.md: still the challenge brief'
+          unexpected="$(grep -E '^  (FAIL|WARN)  ' "$out" | grep -vF "$readme" || true)"
+          if [ -n "$unexpected" ]; then
+            echo "::error::./check reported a FAIL or WARN other than the README"
+            exit 1
+          fi
+          if [ "$status" -ne 0 ] && ! grep -qF "$readme" "$out"; then
+            echo "::error::./check exited with $status without a FAIL line"
+            exit 1
+          fi
