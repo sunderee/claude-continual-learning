@@ -19,13 +19,24 @@ DIST := dist
 # Reproducible build flags: docs/technical-spec.md, "Distribution and the launcher".
 BUILD_FLAGS := -trimpath -buildvcs=false -ldflags "-s -w -buildid="
 
+# Release builds run exactly the Go that go.mod's toolchain line names, and
+# override every setting of the caller's that could change the bytes: GOFLAGS
+# and the go env file, cgo, and the instruction set levels.
+TOOLCHAIN := $(shell sed -n 's/^toolchain //p' go.mod)
+RELEASE_ENV := GOTOOLCHAIN=$(TOOLCHAIN) GOENV=off GOFLAGS= GOEXPERIMENT= CGO_ENABLED=0 GOAMD64=v1 GOARM64=v8.0
+
 # The release targets, as GOOS/GOARCH: docs/technical-spec.md, "Distribution and the launcher".
 TARGETS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
+RELEASE_FILES := $(sort $(foreach target,$(TARGETS),$(BINARY)_$(subst /,_,$(target))))
+
+# GNU coreutils and macOS 15 have sha256sum; older macOS has shasum. Both
+# print the same "<sha256>  <name>" lines.
+SHA256 := $(if $(shell command -v sha256sum 2>/dev/null),sha256sum,shasum -a 256)
 
 # How long each fuzz target runs in make fuzz.
 FUZZTIME ?= 20s
 
-.PHONY: build cross test lint fmt-check vet golangci-lint staticcheck govulncheck fuzz e2e release-prep clean
+.PHONY: build cross checksums test lint fmt-check vet golangci-lint staticcheck govulncheck fuzz e2e release-prep clean
 
 build:
 	CGO_ENABLED=0 $(GO) build $(BUILD_FLAGS) -o $(DIST)/$(BINARY) ./cmd/$(BINARY)
@@ -34,16 +45,28 @@ build:
 # then reads each binary's build information to check its platform.
 cross:
 	@set -e; \
+	mkdir -p "$(DIST)"; \
 	for target in $(TARGETS); do \
 		os=$${target%/*}; arch=$${target#*/}; out=$(DIST)/$(BINARY)_$${os}_$${arch}; \
 		echo "build $$out"; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build $(BUILD_FLAGS) -o "$$out" ./cmd/$(BINARY); \
+		$(RELEASE_ENV) GOOS=$$os GOARCH=$$arch $(GO) build $(BUILD_FLAGS) -o "$$out" ./cmd/$(BINARY); \
 		info="$$($(GO) version -m "$$out")"; \
 		if ! printf '%s\n' "$$info" | grep -q "GOOS=$$os\$$" || \
 		   ! printf '%s\n' "$$info" | grep -q "GOARCH=$$arch\$$"; then \
 			echo "$$out was not built for $$os/$$arch:"; printf '%s\n' "$$info"; exit 1; \
 		fi; \
 	done
+
+# Writes $(DIST)/checksums.txt for the binaries make cross built, sorted by
+# name, in the format sha256sum -c and shasum -a 256 -c read.
+checksums: cross
+	cd "$(DIST)" && LC_ALL=C $(SHA256) $(RELEASE_FILES) > checksums.txt
+
+# make release-prep VERSION=x.y.z sets the version in VERSION and plugin.json,
+# builds the release binaries and writes checksums.txt beside go.mod. VERSION
+# reaches the script through the environment, never through a command line.
+release-prep:
+	@MAKE='$(MAKE)' DIST='$(DIST)' sh scripts/release-prep.sh
 
 # -count=1: some tests read files through the go command, which the test
 # cache does not track, so a cached result could be stale.
@@ -86,9 +109,6 @@ fuzz:
 # Runs real Claude Code sessions: needs a Claude login and makes model calls.
 e2e:
 	$(GO) test -tags e2e -count=1 -v ./e2e/...
-
-release-prep:
-	@echo "release-prep is not built yet: issue #5 adds it." >&2; exit 1
 
 clean:
 	rm -rf $(DIST)

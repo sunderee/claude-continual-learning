@@ -37,32 +37,41 @@ func skipIfShort(t *testing.T) {
 }
 
 // copyModule copies the module, without its build output, into a new folder
-// at sub below t.TempDir, and returns that folder.
+// at sub below t.TempDir, and returns that folder. Both sides go through
+// os.Root, so a symbolic link cannot lead the copy outside either folder.
 func copyModule(t *testing.T, sub string) string {
 	t.Helper()
 	dst := filepath.Join(t.TempDir(), sub)
-	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+	if err := os.MkdirAll(dst, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.OpenRoot(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	out, err := os.OpenRoot(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+
+	err = fs.WalkDir(src.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
 			return err
-		}
-		if d.IsDir() {
-			if path == "dist" {
-				return filepath.SkipDir
-			}
-			return os.MkdirAll(filepath.Join(dst, path), 0o755)
-		}
-		if !d.Type().IsRegular() {
+		case d.IsDir() && path == "dist":
+			return fs.SkipDir
+		case d.IsDir():
+			return out.MkdirAll(path, 0o750)
+		case !d.Type().IsRegular():
 			return fmt.Errorf("%s is not a regular file", path)
 		}
-		info, err := d.Info()
+		data, err := src.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(dst, path), data, info.Mode().Perm())
+		return out.WriteFile(path, data, 0o600)
 	})
 	if err != nil {
 		t.Fatalf("copying the module: %v", err)
@@ -163,7 +172,7 @@ func otherMachine(t *testing.T) []string {
 	dirs := map[string]string{}
 	for _, name := range []string{"home", "tmp", "gopath", "gocache"} {
 		dirs[name] = filepath.Join(root, name)
-		if err := os.Mkdir(dirs[name], 0o755); err != nil {
+		if err := os.Mkdir(dirs[name], 0o750); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -218,10 +227,10 @@ func TestReleaseBuildsAreReproducible(t *testing.T) {
 		git(t, dir, "-c", "user.name=Someone Else", "-c", "user.email=someone@example.invalid",
 			"-c", "commit.gpgsign=false", "commit", "-q", "-m", "a commit of its own")
 		// One tracked file changed and one untracked file added.
-		if err := os.WriteFile(filepath.Join(dir, ".golangci.yml"), []byte("# edited\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, ".golangci.yml"), []byte("# edited\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("not committed\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("not committed\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		assertSameChecksums(t, buildChecksums(t, dir, otherMachine(t)), want)
@@ -246,7 +255,9 @@ func TestReleaseChecksumsFollowTheSource(t *testing.T) {
 		change func(*testing.T, []byte) []byte
 	}{
 		{"one byte of Go source", "cmd/continual-learning/main.go", func(t *testing.T, b []byte) []byte {
-			const from, to = "print the release version", "print the release versioN"
+			t.Helper()
+			// A byte of the usage text, which is compiled into the binary.
+			const from, to = "Usage: continual-learning <command>", "Usage: continual-learning <Command>"
 			if bytes.Count(b, []byte(from)) != 1 {
 				t.Fatalf("main.go no longer holds %q once; pick another byte to change", from)
 			}
@@ -263,7 +274,7 @@ func TestReleaseChecksumsFollowTheSource(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, tt.change(t, data), 0o644); err != nil {
+			if err := os.WriteFile(path, tt.change(t, data), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			got := buildChecksums(t, dir, nil)
@@ -346,11 +357,14 @@ func TestReleasePrep(t *testing.T) {
 
 func TestReleasePrepRejectsBadVersions(t *testing.T) {
 	t.Parallel()
-	dir := copyModule(t, "solution")
-	before := moduleFiles(t, dir)
 
-	check := func(t *testing.T, out string, err error) {
+	// Each case gets its own copy, so one wrongly accepted version cannot
+	// change the files the next case starts from.
+	refuse := func(t *testing.T, args ...string) {
 		t.Helper()
+		dir := copyModule(t, "solution")
+		before := moduleFiles(t, dir)
+		out, err := runMake(t, dir, nil, append([]string{"release-prep"}, args...)...)
 		if err == nil {
 			t.Errorf("release-prep succeeded; output:\n%s", out)
 		}
@@ -367,20 +381,21 @@ func TestReleasePrepRejectsBadVersions(t *testing.T) {
 
 	bad := []string{
 		"", "v1.2.3", "1.2", "1.2.3.4", "01.2.3", "1.02.3", "1.2.03",
-		"1.2.3-rc1", "1.2.3+meta", " 1.2.3", "1.2.3 ", "1.2.3\n", "1.2.3\n4.5.6",
+		// make itself drops the space in "VERSION= 1.2.3", so that one is valid.
+		"1.2.3-rc1", "1.2.3+meta", "1.2.3 ", "1.2.3\t", "1.2.3\n", "1.2.3\n4.5.6",
 		"../1.2.3", "１.2.3",
 		// Shell syntax must reach no shell.
 		`1.2.3"; touch pwned; "`, "1.2.3;touch pwned", "`touch pwned`", "$(touch pwned)",
 	}
 	for _, version := range bad {
 		t.Run(fmt.Sprintf("%q", version), func(t *testing.T) {
-			out, err := runMake(t, dir, nil, "release-prep", "VERSION="+version)
-			check(t, out, err)
+			t.Parallel()
+			refuse(t, "VERSION="+version)
 		})
 	}
 	t.Run("VERSION not given", func(t *testing.T) {
-		out, err := runMake(t, dir, nil, "release-prep")
-		check(t, out, err)
+		t.Parallel()
+		refuse(t)
 	})
 }
 
@@ -388,11 +403,11 @@ func TestReleasePrepRestoresFilesWhenTheBuildFails(t *testing.T) {
 	t.Parallel()
 	dir := copyModule(t, "solution")
 	// An earlier release's checksums must survive a failed run too.
-	if err := os.WriteFile(filepath.Join(dir, "checksums.txt"), []byte("from an earlier release\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "checksums.txt"), []byte("from an earlier release\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	broken := "package main\n\nfunc broken() { undefinedFunction() }\n"
-	if err := os.WriteFile(filepath.Join(dir, "cmd", "continual-learning", "broken.go"), []byte(broken), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "cmd", "continual-learning", "broken.go"), []byte(broken), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	before := moduleFiles(t, dir)
