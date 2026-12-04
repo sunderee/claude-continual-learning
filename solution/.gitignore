@@ -1,0 +1,2 @@
+# Build output of make build and make release-prep.
+/dist/

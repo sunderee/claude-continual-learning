@@ -96,7 +96,7 @@ On each call the launcher:
 4. If the download fails and `go` is on the PATH, builds from the source in the plugin folder.
 5. If nothing works, prints one line saying why and exits 0. The session carries on without the plugin, and the session-start message says it is inactive and points at the README.
 
-Builds are reproducible: `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `-ldflags "-s -w -buildid="`, and a pinned toolchain in `go.mod`. A release works like this. `make release-prep` builds the four binaries locally, writes `checksums.txt` and bumps `VERSION`. That commit is tagged. The release workflow rebuilds from the tag, refuses to publish unless its checksums equal the committed ones, and uploads the binaries. A reviewer can therefore check that a downloaded binary is the source they read.
+Builds are reproducible: `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `-ldflags "-s -w -buildid="`, and a pinned toolchain in `go.mod`. A release works like this. `make release-prep` builds the four binaries locally, writes `checksums.txt` and bumps the version in `VERSION` and in `plugin.json`, which a test keeps equal. That commit is tagged. The release workflow rebuilds from the tag, refuses to publish unless its checksums equal the committed ones, and uploads the binaries. A reviewer can therefore check that a downloaded binary is the source they read.
 
 Targets: `darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`.
 
