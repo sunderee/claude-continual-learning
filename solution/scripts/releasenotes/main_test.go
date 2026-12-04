@@ -163,7 +163,7 @@ func TestCheckCommandRuns(t *testing.T) {
 			}
 			command := strings.ReplaceAll(c.command, "<its name>", name)
 			check := func() ([]byte, error) {
-				cmd := exec.CommandContext(t.Context(), "sh", "-c", command) //nolint:gosec // The command is the one the notes print.
+				cmd := exec.CommandContext(t.Context(), "sh", "-c", command)
 				cmd.Dir = dir
 				return cmd.CombinedOutput()
 			}
