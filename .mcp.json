@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "gopls": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "cd \"$(git rev-parse --show-toplevel)/solution\" && PATH=\"$PATH:$(go env GOPATH)/bin\" exec gopls mcp"
+      ]
+    }
+  }
+}

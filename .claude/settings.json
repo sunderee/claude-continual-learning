@@ -5,5 +5,8 @@
       "Edit(/.worklog/**)",
       "Bash(date -u:*)"
     ]
-  }
+  },
+  "enabledMcpjsonServers": [
+    "gopls"
+  ]
 }
