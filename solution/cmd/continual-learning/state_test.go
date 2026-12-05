@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json/v2"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -164,5 +165,55 @@ func TestSessionEndWithALinkedStateFolder(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(target); len(entries) != 1 {
 		t.Errorf("the link's target has %d entries, want 1", len(entries))
+	}
+}
+
+// TestHooksAnswerWithCorruptState is the rest of #14's negative test: with
+// state.json and the session's file corrupt, every hook event gets the
+// answer it gets in a clean project, and git status stays empty.
+func TestHooksAnswerWithCorruptState(t *testing.T) {
+	answer := func(t *testing.T, project string, input []byte) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"hook"}, bytes.NewReader(input), &stdout, &stderr, env(map[string]string{"CLAUDE_PROJECT_DIR": project})); code != 0 || stderr.Len() > 0 {
+			t.Errorf("exit %d, stderr %q", code, stderr.String())
+		}
+		return stdout.String()
+	}
+	for _, file := range payloadFiles(t) {
+		t.Run(filepath.Base(file), func(t *testing.T) {
+			input, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var e struct {
+				SessionID string `json:"session_id"`
+			}
+			if err := json.Unmarshal(input, &e); err != nil {
+				t.Fatal(err)
+			}
+			want := answer(t, t.TempDir(), input)
+
+			project := t.TempDir()
+			if got := gitStatus(t, project); got != "" {
+				t.Fatalf("a new repository shows %q", got)
+			}
+			f := state.NewFolder(project, nil, slog.New(slog.DiscardHandler))
+			if err := f.UpdateSession(t.Context(), e.SessionID, func(*state.Session) {}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(project, filepath.FromSlash(state.Dir), "state.json"), []byte(`{"breaches": `), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(sessionFile(project, e.SessionID), []byte("\xff"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := answer(t, project, input); got != want {
+				t.Errorf("answered %q, want %q as in a clean project", got, want)
+			}
+			if got := gitStatus(t, project); got != "" {
+				t.Errorf("git status shows:\n%s", got)
+			}
+		})
 	}
 }

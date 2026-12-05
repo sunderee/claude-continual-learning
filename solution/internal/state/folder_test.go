@@ -123,7 +123,7 @@ func TestGitignoreComesBack(t *testing.T) {
 	project := t.TempDir()
 	f, _ := folder(t, project)
 	ctx := t.Context()
-	if err := f.UpdateState(ctx, func(s *State) {}); err != nil {
+	if err := f.UpdateState(ctx, func(*State) {}); err != nil {
 		t.Fatal(err)
 	}
 	gitignore := filepath.Join(stateDir(project), ".gitignore")
@@ -139,7 +139,7 @@ func TestGitignoreComesBack(t *testing.T) {
 	if err := os.WriteFile(gitignore, []byte("*\n!keep\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.UpdateState(ctx, func(s *State) {}); err != nil {
+	if err := f.UpdateState(ctx, func(*State) {}); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, gitignore); got != "*\n!keep\n" {
@@ -198,6 +198,23 @@ func TestStateRoundTrip(t *testing.T) {
 	if !strings.Contains(data, "\n") || !strings.Contains(data, `"L-k7q2m9": 2`) {
 		t.Errorf("state.json is not indented JSON:\n%s", data)
 	}
+
+	// The secret check reads the keys sorted, so the file must hold them
+	// in that order too.
+	keys := []string{"L-000000", "L-111111", "L-222222", "L-333333", "L-444444", "L-555555", "L-666666", "L-777777"}
+	if err := f.UpdateState(ctx, func(s *State) {
+		for _, k := range keys {
+			s.Deliveries[k] = 1
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	data = read(t, filepath.Join(stateDir(project), "state.json"))
+	for i := 1; i < len(keys); i++ {
+		if strings.Index(data, keys[i-1]) > strings.Index(data, keys[i]) {
+			t.Fatalf("state.json does not hold its keys sorted:\n%s", data)
+		}
+	}
 }
 
 // TestCountersSurviveProcesses: eight processes adding to one counter at
@@ -208,7 +225,7 @@ func TestCountersSurviveProcesses(t *testing.T) {
 	var wg sync.WaitGroup
 	for range children {
 		wg.Go(func() {
-			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$")
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$") //nolint:gosec // G702: the test runs its own binary as a child.
 			cmd.Env = append(os.Environ(), childProject+"="+project)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Errorf("child: %v\n%s", err, out)
@@ -263,7 +280,7 @@ func TestLockWaitsForItsBudget(t *testing.T) {
 	release := make(chan struct{})
 	done := make(chan error)
 	go func() {
-		done <- f.UpdateState(context.Background(), func(s *State) {
+		done <- f.UpdateState(context.Background(), func(*State) {
 			close(held)
 			<-release
 		})
@@ -309,7 +326,7 @@ func TestCorruptStateIsReset(t *testing.T) {
 			project := t.TempDir()
 			f, log := folder(t, project)
 			ctx := t.Context()
-			if err := f.UpdateState(ctx, func(s *State) {}); err != nil {
+			if err := f.UpdateState(ctx, func(*State) {}); err != nil {
 				t.Fatal(err)
 			}
 			path := filepath.Join(stateDir(project), "state.json")
@@ -322,6 +339,9 @@ func TestCorruptStateIsReset(t *testing.T) {
 			}
 			if got := strings.Count(log.String(), "\n"); got != 1 || !strings.Contains(log.String(), "state.json") {
 				t.Errorf("logged %q, want one line naming state.json", log.String())
+			}
+			if name == "5 MB" && !strings.Contains(log.String(), "larger than") {
+				t.Errorf("logged %q, want the reason: the file is too large", log.String())
 			}
 			if err := f.UpdateState(ctx, func(s *State) { s.Deliveries["L-k7q2m9"]++ }); err != nil {
 				t.Fatal(err)
@@ -577,7 +597,7 @@ func TestPruneSessions(t *testing.T) {
 func TestPruneLeavesLinkTargets(t *testing.T) {
 	project := t.TempDir()
 	f, _ := folder(t, project)
-	if err := f.UpdateSession(t.Context(), sessionID, func(s *Session) {}); err != nil {
+	if err := f.UpdateSession(t.Context(), sessionID, func(*Session) {}); err != nil {
 		t.Fatal(err)
 	}
 	victim := filepath.Join(project, "keep.txt")
@@ -650,6 +670,24 @@ func TestUpdatesAreChecked(t *testing.T) {
 	}
 }
 
+// TestUpdatesAreCheckedAgainstTheEnvironment: the value of an environment
+// variable with a secret name is refused, though nothing else about the
+// text looks secret. The same update goes through without that variable.
+func TestUpdatesAreCheckedAgainstTheEnvironment(t *testing.T) {
+	password := "Tr0ub4dor" + "&3x"
+	change := func(s *Session) {
+		s.Failures = append(s.Failures, Failure{Command: "deploy", Excerpt: "login failed with " + password})
+	}
+	f := NewFolder(t.TempDir(), []string{"SERVICE_PASSWORD=" + password}, slog.New(slog.DiscardHandler))
+	if err := f.UpdateSession(t.Context(), sessionID, change); !errors.Is(err, scrub.ErrSecret) {
+		t.Errorf("with the variable: got %v, want a rejection", err)
+	}
+	f = NewFolder(t.TempDir(), nil, slog.New(slog.DiscardHandler))
+	if err := f.UpdateSession(t.Context(), sessionID, change); err != nil {
+		t.Errorf("without the variable: %v", err)
+	}
+}
+
 // TestALinkedFolderIsRefused: a state folder that is a symbolic link is
 // refused wherever it points, also inside the project, where its
 // .gitignore would hide the target's new files from git. Nothing is
@@ -675,8 +713,8 @@ func TestALinkedFolderIsRefused(t *testing.T) {
 			f, _ := folder(t, project)
 			ctx := t.Context()
 			for name, err := range map[string]error{
-				"UpdateState":   f.UpdateState(ctx, func(s *State) {}),
-				"UpdateSession": f.UpdateSession(ctx, sessionID, func(s *Session) {}),
+				"UpdateState":   f.UpdateState(ctx, func(*State) {}),
+				"UpdateSession": f.UpdateSession(ctx, sessionID, func(*Session) {}),
 				"State":         func() error { _, err := f.State(ctx); return err }(),
 				"Session":       func() error { _, err := f.Session(ctx, sessionID); return err }(),
 				"PruneSessions": func() error { _, err := f.PruneSessions(time.Now()); return err }(),
@@ -701,7 +739,7 @@ func TestALinkedFolderIsRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		f, _ := folder(t, project)
-		if err := f.UpdateState(t.Context(), func(s *State) {}); err != nil {
+		if err := f.UpdateState(t.Context(), func(*State) {}); err != nil {
 			t.Fatal(err)
 		}
 		if got := read(t, filepath.Join(project, "config", "claude", "continual-learning", ".gitignore")); got != "*\n" {
@@ -709,6 +747,23 @@ func TestALinkedFolderIsRefused(t *testing.T) {
 		}
 		if got := gitStatus(t, project); strings.Contains(got, "continual-learning") {
 			t.Errorf("git status shows the state folder:\n%s", got)
+		}
+	})
+
+	t.Run(".claude links out of the project", func(t *testing.T) {
+		project, outside := t.TempDir(), t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(project, ".claude")); err != nil {
+			t.Fatal(err)
+		}
+		f, _ := folder(t, project)
+		if err := f.UpdateState(t.Context(), func(*State) {}); err == nil {
+			t.Error("UpdateState wrote through a link out of the project")
+		}
+		if _, err := NewErrorLog(project, nil, io.Discard).Write([]byte("x\n")); err == nil {
+			t.Error("ErrorLog wrote through a link out of the project")
+		}
+		if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+			t.Errorf("%d entries were written out of the project", len(entries))
 		}
 	})
 }
@@ -727,7 +782,7 @@ func TestTheFolderIsNotAFolder(t *testing.T) {
 				t.Fatal(err)
 			}
 			f, _ := folder(t, project)
-			if err := f.UpdateSession(t.Context(), sessionID, func(s *Session) {}); err == nil {
+			if err := f.UpdateSession(t.Context(), sessionID, func(*Session) {}); err == nil {
 				t.Error("UpdateSession went through")
 			}
 			if got := read(t, path); got != "a file\n" {
