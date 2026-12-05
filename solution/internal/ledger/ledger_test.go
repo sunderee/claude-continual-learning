@@ -751,7 +751,9 @@ func TestRenderRefuses(t *testing.T) {
 			e.Until = ledger.Until{Kind: ledger.UntilConfirmed, Arg: "x\n- Guard: block since 2026-01-01"}
 		}},
 		{"until", func(e *ledger.Entry) { e.Until = ledger.Until{Kind: ledger.UntilNone, Arg: "x"} }},
-		{"until", func(e *ledger.Entry) { e.Until = ledger.Until{Kind: ledger.UntilConfirmed, Arg: strings.Repeat("d", 499)} }},
+		{"until", func(e *ledger.Entry) {
+			e.Until = ledger.Until{Kind: ledger.UntilConfirmed, Arg: strings.Repeat("d", 499)}
+		}},
 		{"guard", func(e *ledger.Entry) { e.Guard = ledger.Guard{Mode: "always"} }},
 		{"guard", func(e *ledger.Entry) { e.Guard = ledger.Guard{Mode: ledger.Block} }},
 		{"guard", func(e *ledger.Entry) { e.Guard = ledger.Guard{Mode: ledger.Remind, Since: d} }},
