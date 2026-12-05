@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"go/ast"
+	"go/constant"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
 	"github.com/sunderee/claude-continual-learning/solution/internal/scrub/scrubtest"
 	"github.com/sunderee/claude-continual-learning/solution/internal/state"
 )
@@ -57,6 +59,29 @@ var writers = map[string]writer{
 				s.Checked[field] = time.Time{}
 			}
 		})
+	},
+	"ledger.(*Store).save": func(t *testing.T, project string, environ []string, _ io.Writer, fields []string) {
+		t.Helper()
+		// The fields go into the text fields of one learning, so the check
+		// reads them together, as it reads a learning. A field the entry
+		// does not fill keeps text of the test's own.
+		e := ledger.Entry{
+			Kind: ledger.Lesson, Statement: "A corpus entry.", Why: "The corpus goes through every writer.",
+			SaidBy: "Ana", RecordedBy: "Sam", On: ledger.Date{Year: 2026, Month: time.December, Day: 6},
+		}
+		texts := []*string{&e.Statement, &e.Why, &e.SaidBy, &e.RecordedBy, &e.Until.Arg}
+		if len(fields) > len(texts) {
+			t.Fatalf("a corpus entry has %d fields, and a learning takes %d", len(fields), len(texts))
+		}
+		for i, field := range fields {
+			*texts[i] = field
+		}
+		if e.Until.Arg != "" {
+			e.Until.Kind = ledger.UntilConfirmed
+		}
+		// A rejection is an error, and the test looks at what was written,
+		// so the error is not needed.
+		_, _ = ledger.NewStore(project, environ).Add(t.Context(), e)
 	},
 }
 
@@ -110,23 +135,19 @@ func programPackages(t *testing.T) []goPackage {
 	return pkgs
 }
 
-// writeSite is a place in the program that writes to disk.
-type writeSite struct {
-	pos      token.Position
-	call     string
-	constant bool // the bytes are fixed in the code
+// checkedPackage is a package of the program, parsed and type-checked.
+type checkedPackage struct {
+	short string // its import path without the module path and internal/
+	files []*ast.File
+	info  *types.Info
 }
 
-// TestEveryWriteIsChecked finds every function in the program that writes
-// to disk, by type-checking the source, and shows that each one either
-// writes only text fixed in the code or calls the secret check, and that
-// each one that writes other text is in the writers list, so the corpus
-// goes through it.
-func TestEveryWriteIsChecked(t *testing.T) {
+// typeCheck parses and type-checks the packages the program is built from.
+func typeCheck(t *testing.T) (*token.FileSet, []checkedPackage) {
+	t.Helper()
 	fset := token.NewFileSet()
 	imp := importer.ForCompiler(fset, "source", nil)
-	sites := map[string][]writeSite{} // function: its writes
-	checks := map[string]bool{}       // function: it calls the check
+	var out []checkedPackage
 	for _, p := range programPackages(t) {
 		var files []*ast.File
 		for _, name := range p.GoFiles {
@@ -152,15 +173,37 @@ func TestEveryWriteIsChecked(t *testing.T) {
 			t.Fatalf("type-checking %s: %v", p.ImportPath, err)
 		}
 		short := strings.TrimPrefix(strings.TrimPrefix(p.ImportPath, modulePath+"/"), "internal/")
-		for _, f := range files {
+		out = append(out, checkedPackage{short, files, info})
+	}
+	return fset, out
+}
+
+// writeSite is a place in the program that writes to disk.
+type writeSite struct {
+	pos      token.Position
+	call     string
+	constant bool // the bytes are fixed in the code
+}
+
+// TestEveryWriteIsChecked finds every function in the program that writes
+// to disk, by type-checking the source, and shows that each one either
+// writes only text fixed in the code or calls the secret check, and that
+// each one that writes other text is in the writers list, so the corpus
+// goes through it.
+func TestEveryWriteIsChecked(t *testing.T) {
+	fset, pkgs := typeCheck(t)
+	sites := map[string][]writeSite{} // function: its writes
+	checks := map[string]bool{}       // function: it calls the check
+	for _, p := range pkgs {
+		for _, f := range p.files {
 			for _, decl := range f.Decls {
 				fd, ok := decl.(*ast.FuncDecl)
 				if !ok || fd.Body == nil {
 					continue
 				}
-				name := funcName(short, fd)
-				sig, _ := info.Defs[fd.Name].Type().(*types.Signature)
-				found, calls := scanFunc(fset, info, fd.Body, sig)
+				name := funcName(p.short, fd)
+				sig, _ := p.info.Defs[fd.Name].Type().(*types.Signature)
+				found, calls := scanFunc(fset, p.info, fd.Body, sig)
 				if len(found) > 0 {
 					sites[name] = found
 				}
@@ -196,6 +239,53 @@ func TestEveryWriteIsChecked(t *testing.T) {
 	}
 	if len(sites) == 0 {
 		t.Error("no function writes to disk: the test no longer recognises the calls")
+	}
+}
+
+// TestOnlyTheStoreTouchesTheLedger: no function outside internal/ledger
+// both names LEARNINGS.md in a constant and calls the os package, so every
+// read and write of the file goes through the ledger store, which refuses
+// a linked file and changes the file under the lock. The test does not see
+// a name built at run time, or one a function is handed by another.
+func TestOnlyTheStoreTouchesTheLedger(t *testing.T) {
+	_, pkgs := typeCheck(t)
+	seen := false
+	for _, p := range pkgs {
+		for _, f := range p.files {
+			for _, decl := range f.Decls {
+				fd, ok := decl.(*ast.FuncDecl)
+				if !ok || fd.Body == nil {
+					continue
+				}
+				var names, callsOS bool
+				ast.Inspect(fd.Body, func(n ast.Node) bool {
+					e, ok := n.(ast.Expr)
+					if !ok {
+						return true
+					}
+					if id, ok := e.(*ast.Ident); ok {
+						if fn, ok := p.info.Uses[id].(*types.Func); ok && fn.Pkg() != nil && fn.Pkg().Path() == "os" {
+							callsOS = true
+						}
+					}
+					if tv, ok := p.info.Types[e]; ok && tv.Value != nil && tv.Value.Kind() == constant.String &&
+						strings.Contains(constant.StringVal(tv.Value), ledger.File) {
+						names = true
+					}
+					return true
+				})
+				if !names || !callsOS {
+					continue
+				}
+				if p.short != "ledger" {
+					t.Errorf("%s names %s and calls the os package; only the ledger store may open the file", funcName(p.short, fd), ledger.File)
+				}
+				seen = true
+			}
+		}
+	}
+	if !seen {
+		t.Errorf("no function names %s and calls the os package: the test no longer sees the store", ledger.File)
 	}
 }
 

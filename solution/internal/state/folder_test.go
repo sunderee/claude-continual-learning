@@ -306,6 +306,45 @@ func TestLockWaitsForItsBudget(t *testing.T) {
 	}
 }
 
+// TestLockIsTheFoldersLock: Lock creates the folder, .gitignore first, and
+// takes the lock that every change in the folder takes, so a change, or
+// another Lock, waits for unlock.
+func TestLockIsTheFoldersLock(t *testing.T) {
+	project := t.TempDir()
+	f, _ := folder(t, project)
+	unlock, err := f.Lock(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(stateDir(project), ".gitignore")); got != "*\n" {
+		t.Errorf(".gitignore = %q", got)
+	}
+	if got := gitStatus(t, project); got != "" {
+		t.Errorf("git status shows:\n%s", got)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if err := f.UpdateState(ctx, func(*State) {}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("UpdateState while the lock is held: got %v, want the deadline", err)
+	}
+	other, _ := folder(t, project)
+	if again, err := other.Lock(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		if err == nil {
+			again()
+		}
+		t.Errorf("Lock while the lock is held: got %v, want the deadline", err)
+	}
+	unlock()
+	if err := f.UpdateState(t.Context(), func(*State) {}); err != nil {
+		t.Errorf("UpdateState after unlock: %v", err)
+	}
+	unlock, err = other.Lock(t.Context())
+	if err != nil {
+		t.Fatalf("Lock after unlock: %v", err)
+	}
+	unlock()
+}
+
 // TestCorruptStateIsReset: a state.json that cannot be read is replaced by
 // an empty state with one log line, and reading again logs nothing more.
 func TestCorruptStateIsReset(t *testing.T) {
@@ -719,6 +758,13 @@ func TestALinkedFolderIsRefused(t *testing.T) {
 				"Session":       func() error { _, err := f.Session(ctx, sessionID); return err }(),
 				"PruneSessions": func() error { _, err := f.PruneSessions(time.Now()); return err }(),
 				"ErrorLog":      func() error { _, err := NewErrorLog(project, nil, io.Discard).Write([]byte("x\n")); return err }(),
+				"Lock": func() error {
+					unlock, err := f.Lock(ctx)
+					if err == nil {
+						unlock()
+					}
+					return err
+				}(),
 			} {
 				if !errors.Is(err, ErrLinked) {
 					t.Errorf("%s: got %v, want ErrLinked", name, err)

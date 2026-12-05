@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
@@ -80,6 +81,12 @@ func (d Date) IsZero() bool { return d == Date{} }
 // String returns d as YYYY-MM-DD.
 func (d Date) String() string {
 	return fmt.Sprintf("%04d-%02d-%02d", d.Year, int(d.Month), d.Day)
+}
+
+// compare returns -1 if d is before e, +1 if it is after, and 0 if they
+// are the same day.
+func (d Date) compare(e Date) int {
+	return cmp.Or(cmp.Compare(d.Year, e.Year), cmp.Compare(d.Month, e.Month), cmp.Compare(d.Day, e.Day))
 }
 
 // valid reports whether d is a real day with a year of four digits.
