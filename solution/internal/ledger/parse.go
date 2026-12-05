@@ -163,7 +163,8 @@ func (p *parser) fail(line int, format string, args ...any) {
 }
 
 // Parse reads a ledger file. It always returns a Ledger, which holds the
-// intro and every learning it could read. If a line could not be read, it
+// intro and every learning it could read: the active ones, then the ended
+// ones, each in the order of the file. If a line could not be read, it
 // also returns ParseErrors, and the learning the line is in is left out.
 // A learning whose id another one also has is left out too.
 //
@@ -377,9 +378,13 @@ func (p *parser) finish() {
 		}
 		first[b.entry.ID] = b.line
 	}
-	for _, b := range p.blocks {
-		if !b.broken && !twice[b.entry.ID] {
-			p.l.Entries = append(p.l.Entries, b.entry)
+	// The active learnings come first, as Render writes them, even from a
+	// file whose ## Ended comes before ## Active.
+	for _, wantEnded := range []bool{false, true} {
+		for _, b := range p.blocks {
+			if !b.broken && !twice[b.entry.ID] && b.entry.Ended.IsZero() != wantEnded {
+				p.l.Entries = append(p.l.Entries, b.entry)
+			}
 		}
 	}
 }

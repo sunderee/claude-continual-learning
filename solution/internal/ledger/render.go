@@ -15,8 +15,9 @@ type Ledger struct {
 	// element, with "" between paragraphs. A person may change it, so
 	// the program keeps it as it is.
 	Intro []string
-	// Entries are the learnings, active and ended, in the order the
-	// file holds them.
+	// Entries are the learnings, active and ended. Parse gives the
+	// active ones first, and Render writes each kind in the order of
+	// Entries.
 	Entries []Entry
 }
 
