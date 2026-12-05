@@ -8,4 +8,10 @@
 // bytes. Render refuses any value that would read back as something
 // else, so no field of a learning can forge a heading, a field or
 // another learning.
+//
+// A Store is the only code that reads or writes the file in a project. It
+// makes each change under the state folder's lock, from the file as it is
+// then, refuses to change a file with lines the parser cannot read, and
+// replaces the file by rename, so processes changing it at once lose
+// nothing and a reader never sees part of a file.
 package ledger

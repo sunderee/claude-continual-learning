@@ -1,0 +1,427 @@
+package ledger
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"slices"
+
+	"github.com/sunderee/claude-continual-learning/solution/internal/scrub"
+	"github.com/sunderee/claude-continual-learning/solution/internal/state"
+)
+
+// File is the ledger's name, at the root of the project.
+const File = "LEARNINGS.md"
+
+// MaxEnded is how many ended learnings the file keeps: the ones that
+// ended last. Git history has the rest.
+const MaxEnded = 30
+
+// tempFile is where a change writes the new file before it renames it
+// into place: in the state folder, whose .gitignore hides it from git if
+// the change is cut short.
+const tempFile = state.Dir + "/" + File + ".tmp"
+
+// idChars are the characters of an id after L-.
+const idChars = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+// unbiased is the number of byte values that map evenly onto idChars: a
+// byte from it up is skipped, as it would make the first few characters
+// likelier than the rest.
+const unbiased = 256 - 256%len(idChars)
+
+// idTries is how many ids a change draws before it gives up on one that
+// no learning in the file has. With 36^6 ids, even a second draw is rare.
+const idTries = 16
+
+var (
+	// ErrLinked is the error for a LEARNINGS.md that is a symbolic link.
+	// The program refuses one wherever it points, inside the project too.
+	ErrLinked = errors.New("ledger: LEARNINGS.md is a symbolic link, which the program refuses wherever it points")
+	// ErrUnreadable is the error for a change to a file with lines the
+	// parser cannot read. It comes with the parser's ParseErrors. The
+	// program changes nothing until the lines are fixed, so a hand edit is
+	// never lost.
+	ErrUnreadable = errors.New("ledger: LEARNINGS.md has lines the program cannot read, so it changes nothing until they are fixed")
+	// ErrTooLarge is the error for a change that would make the file
+	// larger than the parser reads.
+	ErrTooLarge = fmt.Errorf("ledger: the change would make LEARNINGS.md larger than the %d bytes the program reads", MaxSize)
+	// ErrUnknownID is the error for a change to a learning that is not in
+	// the file.
+	ErrUnknownID = errors.New("ledger: no learning in LEARNINGS.md has this id")
+	// ErrEnded is the error for a change to a learning that has ended.
+	ErrEnded = errors.New("ledger: the learning has ended")
+)
+
+// beforeRename is called after a change has written its new file and
+// before it renames the file into place. Tests set it, to stop a change
+// there.
+var beforeRename = func() {}
+
+// Store reads and changes a project's LEARNINGS.md: docs/technical-spec.md,
+// "The ledger file" and "Concurrency". It is the only code that writes the
+// file.
+//
+// A change takes the state folder's lock, reads the file again, refuses to
+// change one with lines the parser cannot read, applies the change, passes
+// the text it adds through the secret check, and writes the new file to a
+// temporary file in the state folder, which then replaces LEARNINGS.md by
+// rename. A reader sees the old file or the new one, never part of either.
+// A LEARNINGS.md that is a symbolic link is refused wherever it points.
+type Store struct {
+	project string
+	environ []string
+	folder  *state.Folder
+	rand    io.Reader
+}
+
+// NewStore returns the store of the project whose root folder is project,
+// an absolute path. environ, as NAME=value, is the environment the secret
+// check takes values from.
+func NewStore(project string, environ []string) *Store {
+	return &Store{project: project, environ: environ, folder: state.NewFolder(project, environ, nil), rand: rand.Reader}
+}
+
+// Read returns what LEARNINGS.md holds, and an empty ledger if there is no
+// file. Like Parse, it returns the learnings it can read along with a
+// ParseErrors for the lines it cannot. It takes no lock, since a change
+// replaces the file whole.
+func (s *Store) Read() (*Ledger, error) {
+	root, err := os.OpenRoot(s.project)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: %w", err)
+	}
+	defer root.Close()
+	l, _, err := load(root, os.O_RDONLY)
+	return l, err
+}
+
+// Add records e as a new learning at the end of the active list, under an
+// id drawn at random that no learning in the file has, and returns the id.
+// e has no id and has not ended.
+func (s *Store) Add(ctx context.Context, e Entry) (string, error) {
+	if err := checkNew(&e); err != nil {
+		return "", err
+	}
+	err := s.change(ctx, func(l *Ledger) ([]string, error) {
+		if err := s.assignID(l, &e); err != nil {
+			return nil, err
+		}
+		l.Entries = slices.Insert(l.Entries, endedStart(l), e)
+		return e.texts(), nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return e.ID, nil
+}
+
+// End moves the active learning id to the top of the ended list, ended as
+// given.
+func (s *Store) End(ctx context.Context, id string, ended Ended) error {
+	if ended.IsZero() {
+		return errors.New("ledger: an end needs a date and a reason")
+	}
+	return s.change(ctx, func(l *Ledger) ([]string, error) {
+		i, err := find(l, id)
+		if err != nil {
+			return nil, err
+		}
+		e := l.Entries[i]
+		e.Ended = ended
+		if err := e.Validate(); err != nil {
+			return nil, fmt.Errorf("ledger: %w", err)
+		}
+		l.Entries = slices.Delete(l.Entries, i, i+1)
+		l.Entries = slices.Insert(l.Entries, endedStart(l), e)
+		return []string{ended.Reason}, nil
+	})
+}
+
+// Supersede records e as a new learning in the place of the active
+// learning old, and moves old to the top of the ended list, ended on e's
+// date as superseded by e. e has no id and has not ended: its id is drawn
+// as Add draws one, and returned.
+func (s *Store) Supersede(ctx context.Context, old string, e Entry) (string, error) {
+	if err := checkNew(&e); err != nil {
+		return "", err
+	}
+	err := s.change(ctx, func(l *Ledger) ([]string, error) {
+		i, err := find(l, old)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.assignID(l, &e); err != nil {
+			return nil, err
+		}
+		prev := l.Entries[i]
+		prev.Ended = Ended{On: e.On, Reason: "superseded by " + e.ID}
+		l.Entries[i] = e
+		l.Entries = slices.Insert(l.Entries, endedStart(l), prev)
+		return e.texts(), nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return e.ID, nil
+}
+
+// SetGuard sets the guard of the active learning id to g. The zero Guard
+// takes the guard away. Whether a caller may lift a block is not the
+// store's to decide.
+func (s *Store) SetGuard(ctx context.Context, id string, g Guard) error {
+	return s.change(ctx, func(l *Ledger) ([]string, error) {
+		i, err := find(l, id)
+		if err != nil {
+			return nil, err
+		}
+		l.Entries[i].Guard = g
+		if err := l.Entries[i].Validate(); err != nil {
+			return nil, fmt.Errorf("ledger: %w", err)
+		}
+		return nil, nil
+	})
+}
+
+// change applies apply to the ledger under the lock, drops the ended
+// learnings past MaxEnded, and saves the result. apply returns the text
+// the change adds, for the secret check.
+func (s *Store) change(ctx context.Context, apply func(*Ledger) ([]string, error)) error {
+	unlock, err := s.folder.Lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	root, err := os.OpenRoot(s.project)
+	if err != nil {
+		return fmt.Errorf("ledger: %w", err)
+	}
+	defer root.Close()
+	// Opening the file to write tells a read-only file at once. The rename
+	// that replaces it would not.
+	l, perm, err := load(root, os.O_RDWR)
+	if errs, ok := errors.AsType[ParseErrors](err); ok {
+		return fmt.Errorf("%w: %w", ErrUnreadable, errs)
+	}
+	if err != nil {
+		return err
+	}
+	texts, err := apply(l)
+	if err != nil {
+		return err
+	}
+	capEnded(l)
+	return s.save(root, l, texts, perm)
+}
+
+// load reads LEARNINGS.md from root, opened with flag, and returns what it
+// holds and its permissions. With no file, it returns an empty ledger and
+// no permissions. A file with lines the parser cannot read gives the
+// learnings it can read and a ParseErrors.
+func load(root *os.Root, flag int) (*Ledger, fs.FileMode, error) {
+	link, err := root.Lstat(File)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return New(), 0, nil
+	case err != nil:
+		return nil, 0, fmt.Errorf("ledger: %w", err)
+	case link.Mode()&fs.ModeSymlink != 0:
+		return nil, 0, ErrLinked
+	}
+	// It opens without waiting, so a named pipe cannot hold the call up.
+	f, err := root.OpenFile(File, flag|nonBlock, 0)
+	if err != nil {
+		return nil, 0, fmt.Errorf("ledger: %w", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, fmt.Errorf("ledger: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, errors.New("ledger: LEARNINGS.md is not a regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
+	if err != nil {
+		return nil, 0, fmt.Errorf("ledger: %w", err)
+	}
+	l, err := Parse(data)
+	return l, info.Mode().Perm(), err
+}
+
+// save writes l to LEARNINGS.md, if the secret check lets texts, the text
+// the change adds, through. It writes tempFile first, which then replaces
+// the file by rename, so a write cut short leaves the file as it was. The
+// new file gets perm, the permissions of the file it replaces, or those of
+// any new file if perm is 0. It is synced to disk before the rename, and
+// the project folder after it, so a change that returned is not lost to a
+// crash of the machine.
+func (s *Store) save(root *os.Root, l *Ledger, texts []string, perm fs.FileMode) error {
+	checker, err := scrub.New(s.project, s.environ)
+	if err != nil {
+		return err
+	}
+	if err := checker.Check(texts...); err != nil {
+		return err
+	}
+	data, err := l.Render()
+	if err != nil {
+		return err
+	}
+	if len(data) > MaxSize {
+		return ErrTooLarge
+	}
+	// A file left by a write cut short goes first, so that the new one
+	// gets the permissions of a new file.
+	if err := root.Remove(tempFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("ledger: %w", err)
+	}
+	f, err := root.OpenFile(tempFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+	if err != nil {
+		return fmt.Errorf("ledger: %w", err)
+	}
+	if perm != 0 {
+		err = f.Chmod(perm)
+	}
+	if err == nil {
+		_, err = f.Write(data)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return fmt.Errorf("ledger: %w", err)
+	}
+	beforeRename()
+	if err := root.Rename(tempFile, File); err != nil {
+		return fmt.Errorf("ledger: %w", err)
+	}
+	syncDir(root)
+	return nil
+}
+
+// syncDir syncs root's folder to disk, so that a rename in it lasts
+// through a crash of the machine. The change is made by then, and some
+// file systems cannot sync a folder, so an error is not reported.
+func syncDir(root *os.Root) {
+	d, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
+}
+
+// checkNew refuses a learning that Add and Supersede cannot record: they
+// draw its id, and record it as active.
+func checkNew(e *Entry) error {
+	switch {
+	case e.ID != "":
+		return errors.New("ledger: a new learning has no id; the store draws one")
+	case !e.Ended.IsZero():
+		return errors.New("ledger: a new learning has not ended")
+	}
+	return nil
+}
+
+// assignID gives e an id that no learning in l has, and checks that the
+// file can hold e as it is.
+func (s *Store) assignID(l *Ledger, e *Entry) error {
+	for range idTries {
+		id, err := drawID(s.rand)
+		if err != nil {
+			return fmt.Errorf("ledger: drawing an id: %w", err)
+		}
+		if slices.ContainsFunc(l.Entries, func(x Entry) bool { return x.ID == id }) {
+			continue
+		}
+		e.ID = id
+		if err := e.Validate(); err != nil {
+			return fmt.Errorf("ledger: %w", err)
+		}
+		return nil
+	}
+	return fmt.Errorf("ledger: the %d ids drawn at random were all taken", idTries)
+}
+
+// drawID draws an id from r: L- and six characters of idChars, each from
+// a byte of r below unbiased.
+func drawID(r io.Reader) (string, error) {
+	id := []byte("L-")
+	var buf [6]byte
+	for len(id) < len("L-")+len(buf) {
+		b := buf[:len("L-")+len(buf)-len(id)]
+		if _, err := io.ReadFull(r, b); err != nil {
+			return "", err
+		}
+		for _, c := range b {
+			if int(c) < unbiased {
+				id = append(id, idChars[int(c)%len(idChars)])
+			}
+		}
+	}
+	return string(id), nil
+}
+
+// find returns the index of the active learning id in l.
+func find(l *Ledger, id string) (int, error) {
+	i := slices.IndexFunc(l.Entries, func(e Entry) bool { return e.ID == id })
+	switch {
+	case i < 0:
+		return 0, fmt.Errorf("%w: %q", ErrUnknownID, id)
+	case !l.Entries[i].Ended.IsZero():
+		return 0, fmt.Errorf("%w: %s", ErrEnded, id)
+	}
+	return i, nil
+}
+
+// endedStart returns the index of the first ended learning in l, where
+// the ended list starts: active learnings come first.
+func endedStart(l *Ledger) int {
+	if i := slices.IndexFunc(l.Entries, func(e Entry) bool { return !e.Ended.IsZero() }); i >= 0 {
+		return i
+	}
+	return len(l.Entries)
+}
+
+// capEnded keeps the MaxEnded learnings of l that ended last, by their
+// dates, and of two that ended on the same day, the one higher in the
+// list, since a learning that ends goes to its top. The rest keep their
+// order.
+func capEnded(l *Ledger) {
+	var ended []int
+	for i, e := range l.Entries {
+		if !e.Ended.IsZero() {
+			ended = append(ended, i)
+		}
+	}
+	if len(ended) <= MaxEnded {
+		return
+	}
+	// Latest first; the stable sort keeps the list's order within a day.
+	slices.SortStableFunc(ended, func(a, b int) int { return l.Entries[b].Ended.On.compare(l.Entries[a].Ended.On) })
+	drop := make(map[int]bool, len(ended)-MaxEnded)
+	for _, i := range ended[MaxEnded:] {
+		drop[i] = true
+	}
+	kept := make([]Entry, 0, len(l.Entries)-len(drop))
+	for i, e := range l.Entries {
+		if !drop[i] {
+			kept = append(kept, e)
+		}
+	}
+	l.Entries = kept
+}
+
+// texts returns the text of every field of e that is not fixed in form,
+// in the order the file writes them, for the secret check.
+func (e *Entry) texts() []string {
+	return slices.Concat([]string{e.Statement, e.Why, e.SaidBy, e.RecordedBy}, e.AppliesTo.Items, []string{e.Until.Arg}, e.Refs)
+}

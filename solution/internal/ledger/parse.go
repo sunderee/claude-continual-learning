@@ -175,7 +175,7 @@ func (p *parser) fail(line int, format string, args ...any) {
 func Parse(data []byte) (*Ledger, error) {
 	p := &parser{l: &Ledger{}}
 	if len(data) > MaxSize {
-		p.fail(0, "the file is %d bytes, larger than the %d the program reads", len(data), MaxSize)
+		p.fail(0, "the file is larger than the %d bytes the program reads", MaxSize)
 		return p.l, p.errs.Err()
 	}
 	data = bytes.TrimPrefix(data, []byte("\ufeff"))

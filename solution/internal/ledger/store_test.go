@@ -157,10 +157,22 @@ func idSource(ids ...string) io.Reader {
 	var b []byte
 	for _, id := range ids {
 		for _, c := range strings.TrimPrefix(id, "L-") {
-			b = append(b, byte(strings.IndexRune(ledger.IDChars, c)))
+			b = append(b, idByte(c))
 		}
 	}
 	return bytes.NewReader(b)
+}
+
+// idByte returns the random byte from which the store draws c.
+func idByte(c rune) byte {
+	var b byte
+	for _, x := range ledger.IDChars {
+		if x == c {
+			return b
+		}
+		b++
+	}
+	panic(fmt.Sprintf("%q is not a character of an id", c))
 }
 
 // replaceOnce returns s with old, which must occur in s once, replaced by
@@ -267,26 +279,33 @@ func TestOperations(t *testing.T) {
 		want   func(t *testing.T) string
 	}{
 		{"Add", add(rule()), "L-a1b2c3", func(t *testing.T) string {
+			t.Helper()
 			return replaceOnce(t, base, "\n## Ended\n", "\n"+ruleBlock+"\n## Ended\n")
 		}},
 		{"End", end("L-t6w3j8", ledger.Ended{On: today, Reason: "the team dropped down migrations"}), "", func(t *testing.T) string {
+			t.Helper()
 			s := replaceOnce(t, base, migration+"\n", "")
 			return replaceOnce(t, s, "## Ended\n\n", "## Ended\n\n"+migration+"- Ended: 2026-12-06, the team dropped down migrations\n\n")
 		}},
 		{"Supersede", supersede("L-2v9c4x", temporal()), "L-a1b2c3", func(t *testing.T) string {
+			t.Helper()
 			s := replaceOnce(t, base, dateFns+"\n", temporalBlock+"\n")
 			return replaceOnce(t, s, "## Ended\n\n", "## Ended\n\n"+dateFns+"- Ended: 2026-12-06, superseded by L-a1b2c3\n\n")
 		}},
 		{"SetGuard to block", setGuard("L-k7q2m9", ledger.Guard{Mode: ledger.Block, Since: today}), "", func(t *testing.T) string {
+			t.Helper()
 			return replaceOnce(t, base, "- Guard: remind\n- Refs: `src/web/pricing/`\n", "- Guard: block since 2026-12-06\n- Refs: `src/web/pricing/`\n")
 		}},
 		{"SetGuard on a learning with none", setGuard("L-2v9c4x", ledger.Guard{Mode: ledger.Remind}), "", func(t *testing.T) string {
+			t.Helper()
 			return replaceOnce(t, base, dateFns, dateFns+"- Guard: remind\n")
 		}},
 		{"SetGuard to none", setGuard("L-p4n8r2", ledger.Guard{}), "", func(t *testing.T) string {
+			t.Helper()
 			return replaceOnce(t, base, "- Guard: block since 2026-12-06\n", "")
 		}},
 		{"End the last active learning", end("L-h3r7y5", ledger.Ended{On: today, Reason: "the audit is done"}), "", func(t *testing.T) string {
+			t.Helper()
 			const audit = "### L-h3r7y5 · rule\nDo not touch the billing exports.\n\n- Why: Finance is auditing them.\n" +
 				"- Said by: Ana\n- Recorded by: Sam\n- On: 2026-12-05\n- Applies to: paths `src/billing/export/**`\n" +
 				"- Until: \"the auditors sign off on the \"Q4\" report\"\n- Guard: remind\n"
@@ -458,11 +477,22 @@ func TestEndedListIsCapped(t *testing.T) {
 	})
 }
 
-// brokenEveryForm returns testdata/every-form.md with a field name
-// misspelt on line 22, so that the parser cannot read the line.
+// brokenEveryForm returns testdata/every-form.md with the name of the Why
+// field of the learning on line 19 misspelt on line 22, so that the parser
+// cannot read either line.
 func brokenEveryForm(t *testing.T) string {
 	t.Helper()
 	return replaceOnce(t, everyForm(t), "- Why: moment.js is too heavy.\n", "- Wy: moment.js is too heavy.\n")
+}
+
+// errorLines returns the lines of the ParseErrors in err.
+func errorLines(err error) []int {
+	errs, _ := errors.AsType[ledger.ParseErrors](err)
+	var lines []int
+	for _, e := range errs {
+		lines = append(lines, e.Line)
+	}
+	return lines
 }
 
 // TestUnreadableFileIsNotChanged: while the file has a line the parser
@@ -473,10 +503,10 @@ func TestUnreadableFileIsNotChanged(t *testing.T) {
 	broken := brokenEveryForm(t)
 	for _, tc := range []struct {
 		name, content string
-		line          int
+		lines         []int
 	}{
-		{"a misspelt field", broken, 22},
-		{"too large", everyForm(t) + strings.Repeat("x", ledger.MaxSize), 0},
+		{"a misspelt field", broken, []int{19, 22}},
+		{"too large", everyForm(t) + strings.Repeat("x", ledger.MaxSize), []int{0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for name, op := range everyOperation() {
@@ -485,8 +515,8 @@ func TestUnreadableFileIsNotChanged(t *testing.T) {
 				if !errors.Is(err, ledger.ErrUnreadable) {
 					t.Errorf("%s: got %v, want ErrUnreadable", name, err)
 				}
-				if errs, ok := errors.AsType[ledger.ParseErrors](err); !ok || errs[0].Line != tc.line {
-					t.Errorf("%s: got %v, want the parser's errors, from line %d", name, err, tc.line)
+				if got := errorLines(err); !slices.Equal(got, tc.lines) {
+					t.Errorf("%s: got %v, the parser's errors on lines %v; want lines %v", name, err, got, tc.lines)
 				}
 				if id != "" {
 					t.Errorf("%s returned the id %q", name, id)
@@ -939,8 +969,8 @@ func TestRead(t *testing.T) {
 	t.Run("lines it cannot read", func(t *testing.T) {
 		dir := newProject(t, brokenEveryForm(t))
 		l, err := ledger.NewStore(dir, nil).Read()
-		if errs, ok := errors.AsType[ledger.ParseErrors](err); !ok || errs[0].Line != 22 {
-			t.Errorf("got %v, want the parser's errors, from line 22", err)
+		if got := errorLines(err); !slices.Equal(got, []int{19, 22}) {
+			t.Errorf("got %v, the parser's errors on lines %v; want lines 19 and 22", err, got)
 		}
 		if l == nil || slices.Contains(ids(l), "L-2v9c4x") || len(l.Entries) != 9 {
 			t.Errorf("Read gave %v, want the nine learnings it can read", l)

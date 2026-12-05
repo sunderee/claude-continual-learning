@@ -173,9 +173,17 @@ Rules of the format:
 - The parser also reads a file that differs from the canonical form only in ways that lose nothing: a byte-order mark, CRLF line endings, blank lines, spaces and tabs at either end of a line, spacing inside a value, fields in another order, and a missing `## Ended` heading. The program writes it back in the canonical form, with LF line endings.
 - A file larger than 1 MiB is refused whole. One of that size, of learnings or of lines the parser cannot read, parses in 16 to 50 ms on a laptop.
 - A line the parser cannot read is reported with its line number at session start. The entry it belongs to is skipped, the others still work, and the program refuses to rewrite the file until the line is fixed, so a hand edit is never lost.
-- The ended list keeps the 30 most recent entries. Git history has the rest.
+- The ended list keeps the 30 learnings that ended last, by their dates; of two that ended on the same day, it keeps the one higher in the list. Git history has the rest.
 
 The parser's tests in `internal/ledger` fix the rest of the grammar, and `internal/ledger/testdata/every-form.md` holds every form.
+
+The store in `internal/ledger` is the only code that reads or writes the file; a test fails if code anywhere else opens it. Its rules, each fixed by a test there:
+
+- A new learning goes to the end of the active list, under an id drawn at random that no learning in the file has. A learning that ends moves to the top of the ended list. A learning that supersedes another takes its place, and the other ends on the new one's date with the reason `superseded by <id>`.
+- A `LEARNINGS.md` that is a symbolic link is refused wherever it points, inside the project too, and nothing is read or written through it. One that is not a regular file, or is read-only, is an error and is left as it is.
+- A change that would make the file larger than 1 MiB is refused.
+- The secret check reads the text a change adds: every field of a new learning together, or the reason a learning ended.
+- A change keeps the file's permissions. A new file gets those of any new file.
 
 ## Local state
 
@@ -186,7 +194,8 @@ The parser's tests in `internal/ledger` fix the rest of the grammar, and `intern
 | `state.json` | Breach counts per guard, delivery counts per learning, time of the last checks |
 | `sessions/<session id>.json` | Per-session flags: reminders already given, failures seen, learnings already delivered. Removed after 14 days. |
 | `errors.log` | The program's own errors, one line each. At 256 KiB it becomes `errors.log.old`, replacing the one before. |
-| `lock` | Nothing. Every change to `state.json` or a session file holds an advisory lock on it. |
+| `lock` | Nothing. Every change to `state.json`, a session file or `LEARNINGS.md` holds an advisory lock on it. |
+| `LEARNINGS.md.tmp` | A new `LEARNINGS.md` while a change writes it |
 
 Every write here passes the same secret check as the ledger.
 
@@ -326,6 +335,8 @@ The check does not catch these disguises, each an entry of the corpus:
 
 Several hook processes, the tool server and more than one session may touch the same files. Every write takes an advisory lock on a lock file in the state folder, re-reads the file, applies the change, and replaces the file by rename. The tool server never caches the ledger across calls.
 
+A change to `LEARNINGS.md` writes the new file to `.claude/continual-learning/LEARNINGS.md.tmp` first, where the folder's `.gitignore` hides it if the change is cut short. Unlike a state file, the new file is synced to disk before the rename, and the project folder after it, so a change that returned is not lost to a crash of the machine. A state folder that is a symbolic link is refused, so it stops changes to the ledger too.
+
 The lock is `flock` on `.claude/continual-learning/lock`, tried every 2 ms until the caller's deadline, such as the second a hook call has. A change that cannot get the lock in time is not made, and the caller gets the deadline's error. `errors.log` is the exception: it takes no lock, since each record is one write to a file opened for appending.
 
 ## Go conventions
@@ -385,7 +396,7 @@ GitHub Actions, using only actions published by GitHub and pinned to commit hash
 - The secret check misses the disguises listed under "Secret checks", and some random strings, at the rates measured there.
 - A `.env` file the program cannot read blocks every write until it can, since the secret check fails closed.
 - An `errors.log` record that holds a string the check takes for a secret, such as a temporary path with a random part, is withheld whole. The line left in its place names the layer that caught it, but not the error it was about.
-- A state folder that is a symbolic link, such as one kept outside the project on purpose, is refused. The plugin then keeps no counters or session flags, and its errors go to stderr.
+- A state folder that is a symbolic link, such as one kept outside the project on purpose, is refused. The plugin then keeps no counters or session flags, and its errors go to stderr. It cannot change `LEARNINGS.md` either, since every change to it takes the lock in that folder.
 - With no `fsync`, a crash of the machine can lose the last change to `state.json` or a session file: a counter or a session flag, never anything of the person's.
 - Two branches that both append learnings will conflict in `LEARNINGS.md` at the same place. The conflict is plain text and resolves by keeping both.
 

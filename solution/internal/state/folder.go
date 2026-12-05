@@ -185,6 +185,23 @@ func lock(ctx context.Context, dir *os.Root) (unlock func(), err error) {
 	}
 }
 
+// Lock takes the folder's advisory lock, the one every change in the
+// folder takes, trying until ctx ends, and returns the function that lets
+// it go. It creates the folder first if it is missing. Code that changes a
+// file outside the folder, such as LEARNINGS.md, takes it so that changes
+// from every process come one at a time.
+//
+// The lock belongs to the call, not the process: until unlock, a change
+// in the folder from the same process waits for it like any other.
+func (f *Folder) Lock(ctx context.Context) (unlock func(), err error) {
+	dir, err := openDir(f.project, true)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return lock(ctx, dir)
+}
+
 // stored is what a state file holds.
 type stored interface {
 	// init gives the value's maps, if it has any, so that a change can
