@@ -174,15 +174,25 @@ The exact grammar is fixed by the parser's tests in the ledger issue.
 
 ## Local state
 
-`.claude/continual-learning/` holds what should not be committed. The folder contains a `.gitignore` with a single `*`, so it ignores itself and the project's own `.gitignore` is not touched. The program creates the folder, `.gitignore` first, the first time it has something to write.
+`.claude/continual-learning/` holds what should not be committed. The folder contains a `.gitignore` with a single `*`, so it ignores itself and the project's own `.gitignore` is not touched. The program creates the folder, `.gitignore` first, the first time it has something to write. Reading creates nothing.
 
 | File | Holds |
 |---|---|
 | `state.json` | Breach counts per guard, delivery counts per learning, time of the last checks |
 | `sessions/<session id>.json` | Per-session flags: reminders already given, failures seen, learnings already delivered. Removed after 14 days. |
 | `errors.log` | The program's own errors, one line each. At 256 KiB it becomes `errors.log.old`, replacing the one before. |
+| `lock` | Nothing. Every change to `state.json` or a session file holds an advisory lock on it. |
 
 Every write here passes the same secret check as the ledger.
+
+The rules for the folder and its files, each fixed by a test in `internal/state`:
+
+- The folder must be a folder. If it is a symbolic link, the program refuses it wherever it points and writes nothing through it; its errors then go to stderr. Inside the project, its `.gitignore` would hide the target's new files from git. A `.claude` folder that is a link to elsewhere in the project is followed, and one that leads out of it is refused, since every path goes through `os.Root`.
+- A session id is 1 to 128 letters, digits, `-` and `_`, starting with a letter or a digit. Any other id is refused, so no id names a file outside `sessions/`.
+- The keys of `state.json` and the lists of rules and learnings in a session file hold ids of the same form, never free text. The secret check reads the keys in the order the file holds them, sorted, so two keys next to each other in the file are next to each other for the check.
+- A file that is not a regular file, is larger than 1 MiB, is not the JSON the program writes (a byte-order mark, a name given twice and invalid UTF-8 included), or holds an id of another form, is reset to empty, with one line in `errors.log`.
+- A change is written to `<file>.tmp` and then renamed over the file, so a reader sees the old file or the new one, never part of either. There is no `fsync`.
+- At `SessionEnd` the program removes the files in `sessions/` last changed more than 14 days ago, by their modification time, a `.tmp` left by a write cut short included. It leaves folders and links in `sessions/` alone.
 
 ## Hooks
 
@@ -311,6 +321,8 @@ The check does not catch these disguises, each an entry of the corpus:
 
 Several hook processes, the tool server and more than one session may touch the same files. Every write takes an advisory lock on a lock file in the state folder, re-reads the file, applies the change, and replaces the file by rename. The tool server never caches the ledger across calls.
 
+The lock is `flock` on `.claude/continual-learning/lock`, tried every 2 ms until the caller's deadline, such as the second a hook call has. A change that cannot get the lock in time is not made, and the caller gets the deadline's error. `errors.log` is the exception: it takes no lock, since each record is one write to a file opened for appending.
+
 ## Go conventions
 
 - Go 1.27, pinned with a `toolchain` line. Code follows [Effective Go](https://go.dev/doc/effective_go), the [Go Code Review Comments](https://go.dev/wiki/CodeReviewComments) and the [module layout guide](https://go.dev/doc/modules/layout).
@@ -367,6 +379,9 @@ GitHub Actions, using only actions published by GitHub and pinned to commit hash
 - High-entropy detection will sometimes refuse a harmless hash. The message says how to restate it.
 - The secret check misses the disguises listed under "Secret checks", and some random strings, at the rates measured there.
 - A `.env` file the program cannot read blocks every write until it can, since the secret check fails closed.
+- An `errors.log` record that holds a string the check takes for a secret, such as a temporary path with a random part, is withheld whole. The line left in its place names the layer that caught it, but not the error it was about.
+- A state folder that is a symbolic link, such as one kept outside the project on purpose, is refused. The plugin then keeps no counters or session flags, and its errors go to stderr.
+- With no `fsync`, a crash of the machine can lose the last change to `state.json` or a session file: a counter or a session flag, never anything of the person's.
 - Two branches that both append learnings will conflict in `LEARNINGS.md` at the same place. The conflict is plain text and resolves by keeping both.
 
 ## Naming

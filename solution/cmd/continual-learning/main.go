@@ -89,7 +89,7 @@ func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer, environ [
 		log.Error("hook failed", "err", "hook takes no arguments")
 		return
 	}
-	d := hook.Dispatcher{Handlers: handlers(), Log: log}
+	d := hook.Dispatcher{Handlers: handlers(getenv(environ, "CLAUDE_PROJECT_DIR"), environ, log), Log: log}
 	d.Run(context.Background(), stdin, stdout)
 }
 

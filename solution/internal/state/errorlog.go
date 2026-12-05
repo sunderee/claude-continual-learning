@@ -6,16 +6,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"time"
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/scrub"
 )
-
-// Dir is the state folder, relative to the project root, with forward
-// slashes as os.Root expects.
-const Dir = ".claude/continual-learning"
 
 // ErrorLogLimit is the size errors.log may reach before it replaces
 // errors.log.old, so the two together stay under twice this many bytes.
@@ -23,8 +18,9 @@ const ErrorLogLimit = 256 << 10
 
 // ErrorLog appends the program's own errors to errors.log in a project's
 // state folder. It creates the folder on its first write, with a .gitignore
-// holding a single *, so git never sees the folder. Every path goes through
-// os.Root, so a symbolic link cannot lead a write out of the project.
+// holding a single *, so git never sees the folder. It writes through the
+// state folder as Folder does, so a state folder that is a symbolic link
+// is refused and the record goes to the fallback.
 //
 // Every record passes the secret check first, like everything the program
 // keeps: docs/technical-spec.md, "Secret checks". A record that holds what
@@ -74,15 +70,12 @@ func (l *ErrorLog) Write(p []byte) (int, error) {
 		if project == "" {
 			return fmt.Errorf("state: the project folder %q is not an absolute path", l.project)
 		}
-		root, err := os.OpenRoot(project)
+		root, err := openDir(project, true)
 		if err != nil {
-			return fmt.Errorf("state: %w", err)
-		}
-		defer root.Close()
-		if err := prepare(root); err != nil {
 			return err
 		}
-		name := path.Join(Dir, "errors.log")
+		defer root.Close()
+		const name = "errors.log"
 		if info, err := root.Stat(name); err == nil && info.Size() > 0 && info.Size()+int64(len(record)) > l.limit {
 			// Another process may have moved it a moment ago; then there is
 			// nothing left to move.
@@ -123,44 +116,4 @@ func withheld(err error) []byte {
 	}
 	return fmt.Appendf(nil, "time=%s level=ERROR msg=%q err=%q\n", now,
 		"a log record was withheld: the secret check could not run", err.Error())
-}
-
-// prepare creates the state folder and its .gitignore if they are missing.
-// An existing .gitignore is left as it is.
-func prepare(root *os.Root) error {
-	if err := root.MkdirAll(Dir, 0o700); err != nil {
-		return fmt.Errorf("state: %w", err)
-	}
-	f, err := create(root, path.Join(Dir, ".gitignore"), os.O_WRONLY|os.O_EXCL)
-	if errors.Is(err, fs.ErrExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("state: %w", err)
-	}
-	_, err = f.WriteString("*\n")
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return fmt.Errorf("state: %w", err)
-	}
-	return nil
-}
-
-// create opens name with O_CREATE added to flag. On macOS, os.Root's
-// OpenFile with O_CREATE can fail with "no such file or directory" while
-// another process creates the same file (seen with Go 1.27.4: 277 of 6,000
-// concurrent opens; os.OpenFile on the full path never failed). The file
-// then exists, so a second try succeeds. A file that stays missing, because
-// its folder went away, still ends in the error.
-func create(root *os.Root, name string, flag int) (*os.File, error) {
-	var err error
-	for range 3 {
-		var f *os.File
-		if f, err = root.OpenFile(name, flag|os.O_CREATE, 0o600); !errors.Is(err, fs.ErrNotExist) {
-			return f, err
-		}
-	}
-	return nil, err
 }
