@@ -247,13 +247,14 @@ var token = "gh" + "p_" + "Zq8vLmN3pX2wRt5yKb7cQe4sWd6fHj9gTu0i"
 func TestErrorLogWithholdsASecret(t *testing.T) {
 	for name, environ := range map[string][]string{
 		"a known format":        nil,
-		"an environment value":  {"DEPLOY_TOKEN=Mx7cVb2nQw9eRt4yUi6o"},
+		"an environment value":  {"DEPLOY_TOKEN=correct-horse-staple-9"},
 		"a value given by name": nil,
 	} {
 		t.Run(name, func(t *testing.T) {
 			record := map[string]string{
-				"a known format":        "level=ERROR msg=\"call failed\" err=\"bad credentials: " + token + "\"\n",
-				"an environment value":  "level=ERROR msg=\"deploy\" arg=Mx7cVb2nQw9eRt4yUi6o\n",
+				"a known format": "level=ERROR msg=\"call failed\" err=\"bad credentials: " + token + "\"\n",
+				// Only the environment says that this value is a secret.
+				"an environment value":  "level=ERROR msg=\"deploy\" arg=correct-horse-staple-9\n",
 				"a value given by name": "level=ERROR msg=\"login\" password=Hunter2024x\n",
 			}[name]
 			project := t.TempDir()
@@ -264,7 +265,7 @@ func TestErrorLogWithholdsASecret(t *testing.T) {
 				t.Fatalf("Write = %d, %v; want %d, nil", n, err, len(record))
 			}
 			got := read(t, filepath.Join(project, filepath.FromSlash(Dir), "errors.log"))
-			for _, secret := range []string{token, "Mx7cVb2nQw9eRt4yUi6o", "Hunter2024x"} {
+			for _, secret := range []string{token, "correct-horse-staple-9", "Hunter2024x"} {
 				if strings.Contains(got, secret) {
 					t.Errorf("errors.log holds the secret: %q", got)
 				}

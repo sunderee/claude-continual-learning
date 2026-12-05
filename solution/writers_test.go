@@ -10,11 +10,13 @@ import (
 	"go/types"
 	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -33,11 +35,10 @@ type writer func(t *testing.T, project string, environ []string, logTo io.Writer
 var writers = map[string]writer{
 	"state.(*ErrorLog).Write": func(t *testing.T, project string, environ []string, logTo io.Writer, fields []string) {
 		t.Helper()
-		l := state.NewErrorLog(project, environ, logTo)
-		// The error log takes whatever a log record holds.
-		if _, err := l.Write([]byte(strings.Join(fields, "") + "\n")); err != nil {
-			t.Fatal(err)
-		}
+		// The program logs through slog, which puts a record on one line
+		// and writes a line break in a value as \n.
+		log := slog.New(slog.NewTextHandler(state.NewErrorLog(project, environ, logTo), nil))
+		log.Error("a corpus entry", "text", strings.Join(fields, "\n"))
 	},
 }
 
@@ -199,6 +200,25 @@ func funcName(pkg string, fd *ast.FuncDecl) string {
 	return pkg + "." + types.ExprString(recv) + "." + fd.Name.Name
 }
 
+// writable reports whether to is an interface that has a method writing
+// bytes, or none at all.
+func writable(to types.Type) bool {
+	iface, ok := to.Underlying().(*types.Interface)
+	if !ok {
+		return false
+	}
+	if iface.NumMethods() == 0 {
+		return true
+	}
+	for m := range iface.Methods() {
+		switch m.Name() {
+		case "Write", "WriteString", "WriteAt", "ReadFrom":
+			return true
+		}
+	}
+	return false
+}
+
 // scanFunc finds the writes to disk in the body of a function with the
 // signature sig, function literals included, and whether it calls the
 // secret check.
@@ -237,10 +257,12 @@ func scanFunc(fset *token.FileSet, info *types.Info, body *ast.BlockStmt, sig *t
 		}
 		return false
 	}
-	// A *os.File handed on as an interface, such as an io.Writer, can be
-	// written to by whoever gets it.
+	// A *os.File handed on as an interface that can write, such as an
+	// io.Writer, or as any, which can be turned back into a file, can be
+	// written to by whoever gets it. Handed on as an io.Reader, it is only
+	// read.
 	asInterface := func(e ast.Expr, to types.Type) {
-		if to == nil || !types.IsInterface(to) || !isFile(e) || isStream(e) {
+		if to == nil || !writable(to) || !isFile(e) || isStream(e) {
 			return
 		}
 		found = append(found, writeSite{fset.Position(e.Pos()), "an *os.File passed on as " + to.String(), false})
@@ -373,8 +395,11 @@ func TestCorpusThroughEveryWriter(t *testing.T) {
 						}
 					}
 				case scrubtest.Pass, scrubtest.Gap:
-					if !strings.Contains(written, strings.Join(fields, "")) {
-						t.Errorf("%v: the text was not written whole; wrote:\n%s", e, written)
+					for _, f := range fields {
+						// A writer may quote the text, as slog does.
+						if q := strconv.Quote(f); !strings.Contains(written, f) && !strings.Contains(written, q[1:len(q)-1]) {
+							t.Errorf("%v: the field %q was not written whole; wrote:\n%s", e, f, written)
+						}
 					}
 				}
 			}
@@ -387,14 +412,15 @@ func TestCorpusThroughEveryWriter(t *testing.T) {
 func filesUnder(t *testing.T, project string, skip map[string]string) string {
 	t.Helper()
 	var b strings.Builder
-	err := filepath.WalkDir(project, func(path string, d fs.DirEntry, err error) error {
+	files := os.DirFS(project)
+	err := fs.WalkDir(files, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		if _, ok := skip[d.Name()]; ok && filepath.Dir(path) == project {
+		if _, ok := skip[path]; ok {
 			return nil
 		}
-		data, err := os.ReadFile(path)
+		data, err := fs.ReadFile(files, path)
 		b.Write(data)
 		return err
 	})
