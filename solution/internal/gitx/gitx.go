@@ -62,7 +62,7 @@ func run(ctx context.Context, dir string, environ []string, args ...string) (str
 	cmd.Stdout = out
 	cmd.WaitDelay = waitDelay
 	err := cmd.Run()
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 && ctx.Err() == nil {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
 		return "", ErrUnset
 	}
 	if err != nil {
