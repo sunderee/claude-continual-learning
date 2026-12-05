@@ -13,14 +13,14 @@ import (
 
 // Need returns the path of git. Without git it fails the test in CI, which
 // must run it, and skips it elsewhere.
-func Need(t testing.TB) string {
-	t.Helper()
+func Need(tb testing.TB) string {
+	tb.Helper()
 	git, err := exec.LookPath("git")
 	if err != nil {
 		if os.Getenv("CI") != "" {
-			t.Fatal("git is missing, and CI must run this test")
+			tb.Fatal("git is missing, and CI must run this test")
 		}
-		t.Skip("no git")
+		tb.Skip("no git")
 	}
 	return git
 }
@@ -29,12 +29,16 @@ func Need(t testing.TB) string {
 // and XDG_CONFIG_HOME. In it, git reads no system configuration, and as
 // the person's configuration, which git config --global writes, the file
 // global, which starts empty.
-func Env(t testing.TB) (env []string, global string) {
-	t.Helper()
-	dir := t.TempDir()
+func Env(tb testing.TB) (env []string, global string) {
+	tb.Helper()
+	dir := tb.TempDir()
 	global = filepath.Join(dir, "gitconfig")
-	if err := os.WriteFile(global, nil, 0o600); err != nil {
-		t.Fatal(err)
+	f, err := os.Create(global) //nolint:gosec // G304: the path is the test's own.
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		tb.Fatal(err)
 	}
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
@@ -54,14 +58,14 @@ func Env(t testing.TB) (env []string, global string) {
 
 // Run runs git with args in dir and env, and returns what it printed. It
 // fails the test if git fails.
-func Run(t testing.TB, dir string, env []string, args ...string) string {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), Need(t), args...) //nolint:gosec // G204: tests choose the arguments.
+func Run(tb testing.TB, dir string, env []string, args ...string) string {
+	tb.Helper()
+	cmd := exec.CommandContext(tb.Context(), Need(tb), args...) //nolint:gosec // G204: tests choose the arguments.
 	cmd.Dir = dir
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		tb.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 	return string(out)
 }

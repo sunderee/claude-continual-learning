@@ -40,7 +40,7 @@ Cursor's Continual Learning plugin was the starting point. We keep two of its id
 | Statement | The learning in one sentence | Claude |
 | Why | The reason behind it | Claude, from what was said |
 | Said by | The person named in the remark; otherwise the git user | Claude, or the plugin |
-| Recorded by | The git user of the session | the plugin |
+| Recorded by | The git user of the session, or `unknown` when git has none | the plugin |
 | On | The date it was recorded | the plugin's clock |
 | Applies to | Everywhere, a set of paths, a set of commands, or a kind of task | Claude |
 | Until | The condition that ends it, if any | Claude |

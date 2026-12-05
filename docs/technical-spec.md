@@ -182,7 +182,10 @@ The store in `internal/ledger` is the only code that reads or writes the file; a
 - A new learning goes to the end of the active list, under an id drawn at random that no learning in the file has. A learning that ends moves to the top of the ended list. A learning that supersedes another takes its place, and the other ends on the new one's date with the reason `superseded by <id>`.
 - A `LEARNINGS.md` that is a symbolic link is refused wherever it points, inside the project too, and nothing is read or written through it. One that is not a regular file, or is read-only, is an error and is left as it is.
 - A change that would make the file larger than 1 MiB is refused.
-- The secret check reads the text a change adds: every field of a new learning together, or the reason a learning ended.
+- A new learning is recorded by git's `user.name`, as git reads it in the project folder, and dated by the program's clock, in the clock's own time zone. A recorder or a date that comes with the learning is ignored. `Said by` is the name given, or else the recorder. Each new learning asks git again.
+- A name, given or from git, keeps letters, marks, digits, the punctuation `.`, `,`, `-`, `'` and `’`, and the zero-width joiner and non-joiner. Any run of other characters becomes one space, and spaces at either end go, so a name cannot break the layout, forge a field or carry Markdown. A name with an `@` in it, a fullwidth or small one included, or with `at` between brackets, as in `ana (at) example.com`, is refused as an email address. So is a name left with no letter or digit, or one longer than 100 characters. A `Said by` that is refused refuses the learning.
+- When git is not found, has no `user.name`, cannot be asked, or gives a name that is refused, the recorder is `unknown`. The session-start brief then says why and how to set a name, without repeating what git holds.
+- The secret check reads the text a change adds: every field of a new learning together, or the reason a learning ended. For a new learning it also reads the names as they were given and as git gave them, since making a name safe can break a secret into pieces the check no longer knows.
 - A change keeps the file's permissions. A new file gets those of any new file.
 
 ## Local state
@@ -399,6 +402,7 @@ GitHub Actions, using only actions published by GitHub and pinned to commit hash
 - A state folder that is a symbolic link, such as one kept outside the project on purpose, is refused. The plugin then keeps no counters or session flags, and its errors go to stderr. It cannot change `LEARNINGS.md` either, since every change to it takes the lock in that folder.
 - With no `fsync`, a crash of the machine can lose the last change to `state.json` or a session file: a counter or a session flag, never anything of the person's.
 - Two branches that both append learnings will conflict in `LEARNINGS.md` at the same place. The conflict is plain text and resolves by keeping both.
+- An email address spelled out in words, such as `ana at example dot com`, passes as a name.
 
 ## Naming
 
