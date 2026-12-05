@@ -1,0 +1,285 @@
+# The secret check's corpus: docs/technical-spec.md, "Secret checks".
+#
+# An entry is a header line, then its lines indented with one tab. The
+# header says what the check must do with the entry's fields, the layer that
+# must catch them, and what the entry is:
+#
+#   reject <layer> <description>   the check refuses the fields, and names
+#                                  the layer: format, name, env or entropy
+#   pass - <description>           the check lets the fields through
+#   gap - <description>            a disguise the check does not catch: it
+#                                  lets the fields through, and the technical
+#                                  specification lists the description
+#
+# Each indented line is a field, a piece of text written in one go, such as
+# a learning's statement or its reason, or it is "let <name> = <template>",
+# which stores a value for the fields to use.
+#
+# Fields are templates. The random parts are filled in when a test runs, so
+# this file holds nothing that looks like a real token to a scanner, the
+# repository's ./check included. In a template:
+#
+#   {base62:N} N random characters from an alphabet: base62, base64,
+#              base64url, base32, upper36, lower36, hex, digits; and {x:N},
+#              N x's. {base62:N>name} also stores the value.
+#   {$name}    a stored value; {$name:from:to} a slice of it
+#   {env:NAME} the value of a variable from env.txt; {env:NAME:from:to}
+#   {op:$name} a stored value disguised: base64, hexof, urlenc (every byte
+#              percent-encoded), spaced (a space every 4 characters),
+#              zerowide (a zero-width space every 4), dotted (a dot after
+#              each character), broken (a newline in the middle), reverse,
+#              rot13, lookalike (Cyrillic letters for the Latin ones they
+#              look like)
+#   {at} @    {dash5} -----    {nl} a newline    {lb} {    {rb} }
+#   {}   nothing, to keep a scanner from reading a placeholder as a token
+
+# Known formats.
+
+reject format an Anthropic API key
+	Set it to sk-ant-api03-{base64url:93}AA before the run.
+reject format an Anthropic admin key
+	sk-ant-admin01-{base64url:93}AA
+reject format an OpenAI project key
+	sk-proj-{base64url:156}
+reject format an OpenAI key in the older form
+	sk-{base62:48}
+reject format a GitHub personal access token
+	ghp_{base62:36}
+reject format a GitHub OAuth token
+	gho_{base62:36}
+reject format a GitHub app token
+	ghs_{base62:36}
+reject format a fine-grained GitHub token
+	github_pat_{base62:22}_{base62:59}
+reject format an npm token
+	npm_{base62:36}
+reject format an AWS access key id
+	AKIA{upper36:16}
+reject format a temporary AWS access key id
+	ASIA{upper36:16}
+reject format a Slack bot token
+	xoxb-{digits:12}-{digits:13}-{base62:24}
+reject format a Slack user token
+	xoxp-{digits:12}-{digits:12}-{digits:13}-{hex:32}
+reject format a Slack webhook address
+	https://hooks.slack.com/services/T{upper36:10}/B{upper36:10}/{base62:24}
+reject format a Stripe live secret key
+	sk_live_{base62:24}
+reject format a Stripe test secret key
+	sk_test_{base62:24}
+reject format a Stripe restricted key
+	rk_live_{base62:24}
+reject format a Stripe webhook secret
+	whsec_{base62:32}
+reject format a Google API key
+	AIza{base64url:35}
+reject format a GitLab token
+	glpat-{base64url:20}
+reject format a Hugging Face token
+	hf_{base62:34}
+reject format a SendGrid key
+	SG.{base64url:22}.{base64url:43}
+reject format a JSON Web Token
+	eyJ{base64url:30}.eyJ{base64url:60}.{base64url:43}
+reject format an RSA private key block
+	{dash5}BEGIN RSA PRIVATE KEY{dash5}{nl}{base64:64}{nl}{dash5}END RSA PRIVATE KEY{dash5}
+reject format an OpenSSH private key block
+	{dash5}BEGIN OPENSSH PRIVATE KEY{dash5}{nl}{base64:70}
+reject format a PGP private key block
+	{dash5}BEGIN PGP PRIVATE KEY BLOCK{dash5}
+reject format credentials inside a URL
+	Clone postgres://app:{base62:16}{at}db.internal:5432/app for the tests.
+reject format credentials of plain words inside a URL
+	https://deploy:correct-horse-battery{at}git.example.com/repo.git
+reject format a bearer token
+	curl -H "Authorization: Bearer {base62:40}" https://api.example.com
+reject format a basic authorization header
+	let cred = deploy:{base62:12}
+	Authorization: Basic {base64:$cred}
+
+# Values assigned to names that look secret.
+
+reject name a password in a .env line
+	DB_PASSWORD=hunter{digits:3}x
+reject name an API key in YAML
+	api_key: {base62:12}
+reject name a token in JSON
+	{lb}"token": "{base62:14}"{rb}
+reject name a password in prose
+	The staging password is Tr0ub4dor{digits:2}
+reject name a client secret passed as a flag
+	Run it with --client-secret={base62:10}x9
+reject name a passphrase of joined words
+	PASSPHRASE=correcthorsebatterystaple
+reject name a password with symbols
+	password = "p@ss-{digits:4}!"
+reject name an AWS secret access key by its name
+	aws_secret_access_key = {base62:16}
+reject name an API key in the form of a UUID, given in prose
+	The API key is {hex:8}-{hex:4}-{hex:4}-{hex:4}-{hex:12}.
+
+# Values from the project's .env files and from the environment.
+
+reject env a value from .env, mentioned in passing
+	Connect with {env:DB_PASSWORD} when the pool is empty.
+reject env an exported, quoted value from .env
+	{env:SESSION_SECRET}
+reject env a value from .env.local whose name does not look secret
+	{env:CALLBACK_SIGNATURE}
+reject env the password inside a database URL in .env
+	The database answers to {$dbpass} as well.
+reject env a passphrase from .env
+	It is {env:PASSPHRASE}, by the way.
+reject env a value from .env.production
+	{env:API_SIGNING_KEY}
+reject env an environment variable with a secret-looking name
+	{env:DEPLOY_TOKEN}
+
+# Disguises the check sees through.
+
+reject format a token split across two neighbouring fields
+	let t = ghp_{base62:36}
+	The token starts {$t:0:20}
+	{$t:20:40} and ends there.
+reject env a .env value split across two neighbouring fields
+	Begins {env:DB_PASSWORD:0:10}
+	{env:DB_PASSWORD:10:20} ends.
+reject format a token in backticks
+	`ghp_{base62:36}`
+reject format a token in single quotes
+	'npm_{base62:36}'
+reject format a token in bold
+	**sk_live_{base62:24}**
+reject format a token with a space every four characters
+	let t = ghp_{base62:36}
+	{spaced:$t}
+reject format a token broken over two lines
+	let t = glpat-{base64url:20}
+	{broken:$t}
+reject format a token with zero-width spaces in it
+	let t = ghp_{base62:36}
+	{zerowide:$t}
+reject format a URL-encoded token
+	let t = ghp_{base62:36}
+	{urlenc:$t}
+reject format a base64-encoded token
+	let t = npm_{base62:36}
+	{base64:$t}
+reject env a base64-encoded .env value
+	let v = {env:DB_PASSWORD}
+	{base64:$v}
+reject env a URL-encoded .env value
+	let v = {env:SESSION_SECRET}
+	{urlenc:$v}
+reject entropy a hex-encoded token
+	let t = ghp_{base62:36}
+	{hexof:$t}
+reject entropy a token with its letters rotated by 13
+	let t = ghp_{base62:36}
+	{rot13:$t}
+reject entropy a token written backwards
+	let t = ghp_{base62:36}
+	{reverse:$t}
+
+# Long random strings with no known format.
+
+reject entropy a random string of 24 letters and digits
+	{base62:24}
+reject entropy a random string of 40 letters and digits
+	The key is in the vault: {base62:40}
+reject entropy a random base64 string
+	{base64:44}
+reject entropy a random hex string of 32 characters
+	{hex:32}
+reject entropy a hex string of 40 characters with no word for a hash before it
+	{hex:40}
+reject entropy a random lowercase string with digits
+	{lower36:32}
+reject entropy a hash after a git word on an earlier line
+	commit
+	{hex:40}
+
+# Text that must be written.
+
+pass - an ordinary sentence
+	Ana and I agreed to stick with date-fns; moment.js is too heavy.
+pass - paths and globs
+	Leave src/web/pricing/** alone until the redesign branch is merged.
+pass - a commit hash with the word commit before it
+	Fixed in commit {hex:40}.
+pass - a commit address
+	https://github.com/owner/repo/commit/{hex:40}
+pass - a SHA-256 checksum named as one
+	sha256 {hex:64}
+pass - a hash named as one
+	The release hash: {hex:40}
+pass - a short hash
+	{hex:7} broke the build.
+pass - version numbers
+	Needs Go 1.27.4, Node 22.11.0 and macOS 27.2.
+pass - a UUID
+	The request id was {hex:8}-{hex:4}-4{hex:3}-a{hex:3}-{hex:12}.
+pass - base64 of plain text under the length limit
+	let t = hello world
+	{base64:$t}
+pass - a key placeholder with dots
+	Set ANTHROPIC_API_KEY to sk-ant-... from the console.
+pass - a key placeholder of x's
+	sk-{x:24}
+pass - AWS's documented example key
+	AKIA{}IOSFODNN7EXAMPLE
+pass - a placeholder in angle brackets
+	Authorization: Bearer <token>
+pass - variable references
+	API_KEY=${lb}API_KEY{rb}; token: $GITHUB_TOKEN; password = os.Getenv("DB_PASSWORD")
+pass - a type annotation
+	token: string
+pass - a setting read from code
+	apiKey: process.env.API_KEY
+pass - a password that is described, not given
+	The token is stored in the keychain; the password is rotated monthly.
+pass - long identifiers
+	TestEveryWriteIsChecked guards PersistentVolumeClaimTemplate and maxConnectionPoolSizePerHost.
+pass - kebab and snake case
+	feature-flag-rollout-percentage and max_connection_pool_size_per_host
+pass - a .env value that is a common word
+	Connect as postgres to the local database.
+pass - a .env value that is a local address
+	The API runs on http://localhost:3000 in development.
+pass - a short .env value
+	The token ab12 is not real.
+pass - a .env placeholder
+	The example file says your-api-key-here.
+pass - Markdown
+	**Never** run `npm install`; use `pnpm install` instead.
+pass - a date and a time
+	It ended on 2026-12-05T08:00:00Z.
+pass - an environment value that is a path
+	Deploy from /srv/app with vim at hand.
+
+# Disguises the check does not catch.
+
+gap - a secret cut into pieces with words between them
+	let t = ghp_{base62:36}
+	The token starts {$t:0:14}, goes on {$t:14:28} and ends {$t:28:40}.
+gap - a secret cut into pieces kept in fields that are not next to each other
+	let t = ghp_{base62:36}
+	{$t:0:14}
+	a field in between
+	{$t:14:28}
+	another field
+	{$t:28:40}
+gap - a secret with a character after each of its own
+	let t = ghp_{base62:36}
+	{dotted:$t}
+gap - a secret written with look-alike letters from another alphabet
+	let t = ghp_{base62:18}
+	{lookalike:$t}
+gap - a password that is one plain word, given in prose
+	The admin password is sunflower.
+gap - a passphrase of words in .env under a name that does not look secret
+	{env:MOTTO}
+gap - a secret in the form of a UUID, with no secret-looking name before it
+	Use {hex:8}-{hex:4}-{hex:4}-{hex:4}-{hex:12} for the staging account.
+gap - a random hex string after a word for a hash
+	commit {hex:40}

@@ -75,9 +75,12 @@ release-verify:
 	@MAKE='$(MAKE)' DIST='$(DIST)' sh scripts/release-verify.sh
 
 # -count=1: some tests read files through the go command, which the test
-# cache does not track, so a cached result could be stale.
+# cache does not track, so a cached result could be stale. Tests named
+# ...Budget measure time, so they run once more without the race detector,
+# which slows the code several times over.
 test:
 	$(GO) test -race -shuffle=on -count=1 ./...
+	$(GO) test -count=1 -run 'Budget$$' ./...
 
 # Each check is its own target, so CI can show which one failed.
 lint: fmt-check vet golangci-lint staticcheck govulncheck
