@@ -1,0 +1,183 @@
+package state
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"path"
+	"regexp"
+	"slices"
+	"time"
+)
+
+// stateFile holds the counters.
+const stateFile = "state.json"
+
+// State is what state.json holds: counters that live longer than a
+// session.
+type State struct {
+	// Breaches counts, by the id of the rule a guard belongs to, how often
+	// the guard caught a breach.
+	Breaches map[string]int `json:"breaches,omitempty"`
+	// Deliveries counts, by learning id, how often a learning was given to
+	// Claude.
+	Deliveries map[string]int `json:"deliveries,omitempty"`
+	// Checked holds, by the name of a check such as "end-conditions", when
+	// it last ran.
+	Checked map[string]time.Time `json:"checked,omitempty"`
+}
+
+func (s *State) init() {
+	if s.Breaches == nil {
+		s.Breaches = map[string]int{}
+	}
+	if s.Deliveries == nil {
+		s.Deliveries = map[string]int{}
+	}
+	if s.Checked == nil {
+		s.Checked = map[string]time.Time{}
+	}
+}
+
+// ids returns the keys in the order the file holds them, so that the
+// secret check sees as neighbours the keys a reader sees as neighbours.
+func (s *State) ids() []string {
+	return slices.Concat(slices.Sorted(maps.Keys(s.Breaches)), slices.Sorted(maps.Keys(s.Deliveries)),
+		slices.Sorted(maps.Keys(s.Checked)))
+}
+
+func (s *State) texts() []string { return s.ids() }
+
+// State returns what state.json holds. Its maps are never nil. A state
+// file that cannot be read is reset, with one log line.
+func (f *Folder) State(ctx context.Context) (State, error) {
+	return fetch[State](ctx, f, stateFile)
+}
+
+// UpdateState applies change to state.json under the folder's lock,
+// waiting for the lock until ctx ends. change gets maps that are never
+// nil. The change is stored only if the secret check lets it through.
+func (f *Folder) UpdateState(ctx context.Context, change func(*State)) error {
+	_, err := update(ctx, f, stateFile, change)
+	return err
+}
+
+// SessionMaxAge is how long a session file is kept after its last change.
+const SessionMaxAge = 14 * 24 * time.Hour
+
+// ErrSessionID is the error for a session id that the program cannot name
+// a file after.
+var ErrSessionID = errors.New("state: a session id must be 1 to 128 letters, digits, - and _, starting with a letter or digit")
+
+// ErrID is the error for an update that puts something other than an id
+// where a state file holds ids: the keys of State's maps, and the lists
+// of rules and learnings in a Session. An id never holds free text.
+var ErrID = errors.New("state: an id must be 1 to 128 letters, digits, - and _, starting with a letter or digit")
+
+// validID is what an id may be, a session id included: Claude Code's
+// session ids are UUIDs, and learning ids are L- and six characters.
+var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
+
+// Session is what a session's file, sessions/<session id>.json, holds:
+// flags that last as long as the session.
+type Session struct {
+	// Reminded holds the ids of the rules whose guard reminder was given.
+	Reminded []string `json:"reminded,omitempty"`
+	// Delivered holds the ids of the learnings already given to Claude.
+	Delivered []string `json:"delivered,omitempty"`
+	// Cue is set when a prompt had cues of a decision or a correction.
+	Cue bool `json:"cue,omitempty"`
+	// Failures holds the commands that failed, for lesson detection.
+	Failures []Failure `json:"failures,omitempty"`
+}
+
+// Failure is a command that failed, with an excerpt of its error.
+type Failure struct {
+	Command string    `json:"command"`
+	Excerpt string    `json:"excerpt,omitempty"`
+	At      time.Time `json:"at,omitzero"`
+}
+
+func (s *Session) init() {}
+
+func (s *Session) ids() []string { return slices.Concat(s.Reminded, s.Delivered) }
+
+func (s *Session) texts() []string {
+	out := s.ids()
+	for _, f := range s.Failures {
+		out = append(out, f.Command, f.Excerpt)
+	}
+	return out
+}
+
+func sessionFile(id string) (string, error) {
+	if !validID.MatchString(id) {
+		return "", ErrSessionID
+	}
+	return path.Join("sessions", id+".json"), nil
+}
+
+// Session returns what the file of the session id holds. A session with
+// no file yet is empty, and reading it creates nothing.
+func (f *Folder) Session(ctx context.Context, id string) (Session, error) {
+	name, err := sessionFile(id)
+	if err != nil {
+		return Session{}, err
+	}
+	return fetch[Session](ctx, f, name)
+}
+
+// UpdateSession applies change to the file of the session id, creating it
+// on first use, as UpdateState does for state.json.
+func (f *Folder) UpdateSession(ctx context.Context, id string, change func(*Session)) error {
+	name, err := sessionFile(id)
+	if err != nil {
+		return err
+	}
+	_, err = update(ctx, f, name, change)
+	return err
+}
+
+// PruneSessions removes the files in sessions/ that have not changed for
+// more than SessionMaxAge before now, leftovers of cut-short writes
+// included, and returns how many it removed. It leaves folders and links
+// alone, and creates nothing.
+func (f *Folder) PruneSessions(now time.Time) (int, error) {
+	dir, err := openDir(f.project, false)
+	if err != nil || dir == nil {
+		return 0, err
+	}
+	defer dir.Close()
+	sessions, err := dir.Open("sessions")
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("state: %w", err)
+	}
+	entries, err := sessions.ReadDir(-1)
+	_ = sessions.Close() // read only: the entries are all it gave
+	if err != nil {
+		return 0, fmt.Errorf("state: %w", err)
+	}
+	removed := 0
+	var errs []error
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || now.Sub(info.ModTime()) <= SessionMaxAge {
+			continue
+		}
+		switch err := dir.Remove(path.Join("sessions", e.Name())); {
+		case err == nil:
+			removed++
+		case !errors.Is(err, fs.ErrNotExist):
+			errs = append(errs, fmt.Errorf("state: %w", err))
+		}
+	}
+	return removed, errors.Join(errs...)
+}
