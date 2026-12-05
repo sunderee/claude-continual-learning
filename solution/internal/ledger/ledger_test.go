@@ -883,8 +883,9 @@ func TestLimits(t *testing.T) {
 	}
 
 	for _, size := range []int{ledger.MaxSize + 1, 5 << 20} {
+		data := padded(size)
 		start := time.Now()
-		l, err := ledger.Parse(padded(size))
+		l, err := ledger.Parse(data)
 		if d := time.Since(start); d > 100*time.Millisecond {
 			t.Errorf("refusing %d bytes took %v", size, d)
 		}
