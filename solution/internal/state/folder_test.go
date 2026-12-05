@@ -261,8 +261,9 @@ func TestLockWaitsForItsBudget(t *testing.T) {
 	}
 	held := make(chan struct{})
 	release := make(chan struct{})
+	done := make(chan error)
 	go func() {
-		_ = f.UpdateState(context.Background(), func(s *State) {
+		done <- f.UpdateState(context.Background(), func(s *State) {
 			close(held)
 			<-release
 		})
@@ -273,6 +274,9 @@ func TestLockWaitsForItsBudget(t *testing.T) {
 	start := time.Now()
 	err := f.UpdateState(ctx, func(s *State) { s.Deliveries["L-k7q2m9"] = 99 })
 	close(release)
+	if err := <-done; err != nil {
+		t.Errorf("the update that held the lock: %v", err)
+	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("got %v, want the context's deadline", err)
 	}
@@ -289,15 +293,17 @@ func TestLockWaitsForItsBudget(t *testing.T) {
 // an empty state with one log line, and reading again logs nothing more.
 func TestCorruptStateIsReset(t *testing.T) {
 	for name, content := range map[string]string{
-		"empty":             "",
-		"not JSON":          "not json at all",
-		"cut short":         `{"breaches": {"L-k7q2m9": `,
-		"a list":            `[1, 2, 3]`,
-		"a wrong type":      `{"breaches": {"L-k7q2m9": "two"}}`,
-		"a field twice":     `{"breaches": {}, "breaches": {}}`,
-		"invalid UTF-8":     "{\"checked\": {\"\xff\": \"2026-12-05T09:30:00Z\"}}",
-		"a byte-order mark": "\ufeff{}",
-		"5 MB":              `{"deliveries": {"` + strings.Repeat("a", 5<<20) + `": 1}}`,
+		"empty":               "",
+		"not JSON":            "not json at all",
+		"cut short":           `{"breaches": {"L-k7q2m9": `,
+		"a list":              `[1, 2, 3]`,
+		"a wrong type":        `{"breaches": {"L-k7q2m9": "two"}}`,
+		"a field twice":       `{"breaches": {}, "breaches": {}}`,
+		"invalid UTF-8":       "{\"checked\": {\"\xff\": \"2026-12-05T09:30:00Z\"}}",
+		"a byte-order mark":   "\ufeff{}",
+		"5 MB":                `{"deliveries": {"` + strings.Repeat("a", 5<<20) + `": 1}}`,
+		"a key that is no id": `{"checked": {"two words": "2026-12-05T09:30:00Z"}}`,
+		"an empty key":        `{"breaches": {"": 1}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			project := t.TempDir()
@@ -332,25 +338,104 @@ func TestCorruptStateIsReset(t *testing.T) {
 
 // TestCorruptSessionIsReset: the same for a session file.
 func TestCorruptSessionIsReset(t *testing.T) {
+	for name, content := range map[string]string{
+		"cut short":           `{"cue": tru`,
+		"an id that is no id": `{"reminded": ["two words"]}`,
+		"an empty id":         `{"delivered": [""]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			project := t.TempDir()
+			f, log := folder(t, project)
+			ctx := t.Context()
+			if err := f.UpdateSession(ctx, sessionID, func(s *Session) { s.Cue = true }); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(stateDir(project), "sessions", sessionID+".json")
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.UpdateSession(ctx, sessionID, func(s *Session) { s.Reminded = append(s.Reminded, "L-k7q2m9") }); err != nil {
+				t.Fatal(err)
+			}
+			s, err := f.Session(ctx, sessionID)
+			if err != nil || s.Cue || !slices.Equal(s.Reminded, []string{"L-k7q2m9"}) || len(s.Delivered) != 0 {
+				t.Errorf("Session = %+v, %v; want only the update after the reset", s, err)
+			}
+			if got := strings.Count(log.String(), "\n"); got != 1 || !strings.Contains(log.String(), "session") {
+				t.Errorf("logged %q, want one line about the session file", log.String())
+			}
+		})
+	}
+}
+
+// TestIDsAreChecked: the keys of state.json and the lists of a session
+// hold ids, never free text, so an update that puts anything else there
+// is refused and leaves the files as they were.
+func TestIDsAreChecked(t *testing.T) {
 	project := t.TempDir()
-	f, log := folder(t, project)
+	f, _ := folder(t, project)
 	ctx := t.Context()
-	if err := f.UpdateSession(ctx, sessionID, func(s *Session) { s.Cue = true }); err != nil {
-		t.Fatal(err)
+	long := strings.Repeat("a", 128)
+	if err := f.UpdateState(ctx, func(s *State) {
+		s.Breaches["L-k7q2m9"] = 1
+		s.Deliveries[long] = 1
+		s.Checked["end-conditions"] = time.Now()
+	}); err != nil {
+		t.Fatalf("valid ids: %v", err)
 	}
-	path := filepath.Join(stateDir(project), "sessions", sessionID+".json")
-	if err := os.WriteFile(path, []byte(`{"cue": tru`), 0o600); err != nil {
-		t.Fatal(err)
+	if err := f.UpdateSession(ctx, sessionID, func(s *Session) {
+		s.Reminded = []string{"L-k7q2m9"}
+		s.Delivered = []string{"L-b3x8tt", "A_9"}
+	}); err != nil {
+		t.Fatalf("valid ids: %v", err)
 	}
-	if err := f.UpdateSession(ctx, sessionID, func(s *Session) { s.Reminded = append(s.Reminded, "L-k7q2m9") }); err != nil {
-		t.Fatal(err)
+	statePath := filepath.Join(stateDir(project), "state.json")
+	sessionPath := filepath.Join(stateDir(project), "sessions", sessionID+".json")
+	beforeState, beforeSession := read(t, statePath), read(t, sessionPath)
+
+	for _, id := range []string{"", "two words", "L-k7q2m9\n", "a/b", "../x", "-x", "_x", ".x", "\u00e9t\u00e9", long + "a"} {
+		if err := f.UpdateState(ctx, func(s *State) { s.Checked[id] = time.Now() }); !errors.Is(err, ErrID) {
+			t.Errorf("Checked[%q]: got %v, want ErrID", id, err)
+		}
+		if err := f.UpdateState(ctx, func(s *State) { s.Breaches[id]++ }); !errors.Is(err, ErrID) {
+			t.Errorf("Breaches[%q]: got %v, want ErrID", id, err)
+		}
+		if err := f.UpdateState(ctx, func(s *State) { s.Deliveries[id]++ }); !errors.Is(err, ErrID) {
+			t.Errorf("Deliveries[%q]: got %v, want ErrID", id, err)
+		}
+		if err := f.UpdateSession(ctx, sessionID, func(s *Session) { s.Reminded = append(s.Reminded, id) }); !errors.Is(err, ErrID) {
+			t.Errorf("Reminded %q: got %v, want ErrID", id, err)
+		}
+		if err := f.UpdateSession(ctx, sessionID, func(s *Session) { s.Delivered = append(s.Delivered, id) }); !errors.Is(err, ErrID) {
+			t.Errorf("Delivered %q: got %v, want ErrID", id, err)
+		}
 	}
-	s, err := f.Session(ctx, sessionID)
-	if err != nil || s.Cue || !slices.Equal(s.Reminded, []string{"L-k7q2m9"}) {
-		t.Errorf("Session = %+v, %v; want only the update after the reset", s, err)
+	if got := read(t, statePath); got != beforeState {
+		t.Errorf("state.json changed:\n%s", got)
 	}
-	if got := strings.Count(log.String(), "\n"); got != 1 || !strings.Contains(log.String(), "session") {
-		t.Errorf("logged %q, want one line about the session file", log.String())
+	if got := read(t, sessionPath); got != beforeSession {
+		t.Errorf("the session file changed:\n%s", got)
+	}
+}
+
+// TestASecretSplitOverNeighbouringKeys: a .env value whose halves are two
+// keys that the file holds next to each other is refused, whatever order
+// the map gives the keys in.
+func TestASecretSplitOverNeighbouringKeys(t *testing.T) {
+	first, second := "Aq7vT2xK9p", "Lr4WbN8sYd"
+	for range 20 {
+		project := t.TempDir()
+		if err := os.WriteFile(filepath.Join(project, ".env"), []byte("DB_PASSWORD="+first+second+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, _ := folder(t, project)
+		err := f.UpdateState(t.Context(), func(s *State) {
+			s.Checked[first] = time.Time{}
+			s.Checked[second] = time.Time{}
+		})
+		if !errors.Is(err, scrub.ErrSecret) {
+			t.Fatalf("got %v, want a rejection", err)
+		}
 	}
 }
 
