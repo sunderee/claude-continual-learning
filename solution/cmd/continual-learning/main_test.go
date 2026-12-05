@@ -88,7 +88,7 @@ func TestRun(t *testing.T) {
 }
 
 // noEnv is an environment with nothing in it.
-func noEnv(string) string { return "" }
+var noEnv []string
 
 // failingWriter stands in for a closed stdout, such as a pipe whose reader exited.
 type failingWriter struct{}
@@ -147,4 +147,32 @@ func TestBinary(t *testing.T) {
 			t.Errorf("run with no command: err = %v, want exit code 2", err)
 		}
 	})
+}
+
+// TestLogWithholdsSecrets: a log record that holds a secret reaches neither
+// errors.log nor stderr, with a project and without one.
+func TestLogWithholdsSecrets(t *testing.T) {
+	// Put together at run time, so the source holds nothing a secret
+	// scanner, ./check included, would flag.
+	token := "gh" + "p_" + "Zq8vLmN3pX2wRt5yKb7cQe4sWd6fHj9gTu0i"
+	for name, project := range map[string]string{"a project": t.TempDir(), "no project": ""} {
+		t.Run(name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			var environ []string
+			if project != "" {
+				environ = []string{"CLAUDE_PROJECT_DIR=" + project}
+			}
+			newLog(&stderr, environ).Error("call failed", "err", "bad credentials: "+token)
+			logged := stderr.String()
+			if project != "" {
+				logged += errorLog(t, project)
+			}
+			if strings.Contains(logged, token) {
+				t.Errorf("the token was logged: %q", logged)
+			}
+			if !strings.Contains(logged, "withheld") {
+				t.Errorf("logged %q, want a line saying a record was withheld", logged)
+			}
+		})
+	}
 }

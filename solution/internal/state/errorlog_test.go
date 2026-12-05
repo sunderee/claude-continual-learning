@@ -3,6 +3,7 @@ package state
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,7 +43,7 @@ func TestErrorLogCreatesASelfIgnoringFolder(t *testing.T) {
 		}
 	}
 
-	write(t, NewErrorLog(project), "first\n")
+	write(t, NewErrorLog(project, nil, io.Discard), "first\n")
 
 	dir := filepath.Join(project, filepath.FromSlash(Dir))
 	if got := read(t, filepath.Join(dir, ".gitignore")); got != "*\n" {
@@ -67,8 +68,8 @@ func TestErrorLogCreatesASelfIgnoringFolder(t *testing.T) {
 
 func TestErrorLogAppends(t *testing.T) {
 	project := t.TempDir()
-	write(t, NewErrorLog(project), "one\n")
-	write(t, NewErrorLog(project), "two\n")
+	write(t, NewErrorLog(project, nil, io.Discard), "one\n")
+	write(t, NewErrorLog(project, nil, io.Discard), "two\n")
 	if got := read(t, filepath.Join(project, filepath.FromSlash(Dir), "errors.log")); got != "one\ntwo\n" {
 		t.Errorf("errors.log = %q, want both lines in order", got)
 	}
@@ -83,7 +84,7 @@ func TestErrorLogLeavesAnExistingGitignore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*\n# kept\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	write(t, NewErrorLog(project), "line\n")
+	write(t, NewErrorLog(project, nil, io.Discard), "line\n")
 	if got := read(t, filepath.Join(dir, ".gitignore")); got != "*\n# kept\n" {
 		t.Errorf(".gitignore = %q, want it unchanged", got)
 	}
@@ -91,7 +92,7 @@ func TestErrorLogLeavesAnExistingGitignore(t *testing.T) {
 
 func TestErrorLogKeepsItsSizeCapped(t *testing.T) {
 	project := t.TempDir()
-	l := NewErrorLog(project)
+	l := NewErrorLog(project, nil, io.Discard)
 	l.limit = 100
 	for i := range 50 {
 		write(t, l, fmt.Sprintf("line %02d of the log, 30 bytes.\n", i))
@@ -113,7 +114,7 @@ func TestErrorLogKeepsItsSizeCapped(t *testing.T) {
 
 func TestErrorLogWritesALineLongerThanTheLimit(t *testing.T) {
 	project := t.TempDir()
-	l := NewErrorLog(project)
+	l := NewErrorLog(project, nil, io.Discard)
 	l.limit = 10
 	long := strings.Repeat("x", 50) + "\n"
 	write(t, l, long)
@@ -153,7 +154,7 @@ func TestErrorLogStaysInTheProject(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if _, err := NewErrorLog(project).Write([]byte("line\n")); err == nil {
+			if _, err := NewErrorLog(project, nil, io.Discard).Write([]byte("line\n")); err == nil {
 				t.Error("Write followed a link out of the project")
 			}
 			entries, err := os.ReadDir(outside)
@@ -190,7 +191,7 @@ func TestErrorLogRefusesWhatIsNoProject(t *testing.T) {
 		"a null byte in the way": "/tmp/a\x00b",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := NewErrorLog(project).Write([]byte("line\n")); err == nil {
+			if _, err := NewErrorLog(project, nil, io.Discard).Write([]byte("line\n")); err == nil {
 				t.Errorf("Write to the project %q succeeded", project)
 			}
 		})
@@ -206,7 +207,7 @@ func TestErrorLogConcurrentWriters(t *testing.T) {
 			var wg sync.WaitGroup
 			for w := range 20 {
 				wg.Go(func() {
-					l := NewErrorLog(project)
+					l := NewErrorLog(project, nil, io.Discard)
 					l.limit = limit
 					for i := range 50 {
 						if _, err := l.Write(fmt.Appendf(nil, "writer %02d line %02d end\n", w, i)); err != nil {
@@ -232,6 +233,93 @@ func TestErrorLogConcurrentWriters(t *testing.T) {
 			}
 			if limit == ErrorLogLimit && len(lines) != 1000 {
 				t.Errorf("%d lines, want all 1000", len(lines))
+			}
+		})
+	}
+}
+
+// token is shaped like a GitHub token. It is put together at run time, so
+// the source holds nothing a secret scanner, ./check included, would flag.
+var token = "gh" + "p_" + "Zq8vLmN3pX2wRt5yKb7cQe4sWd6fHj9gTu0i"
+
+// TestErrorLogWithholdsASecret: a record that holds a secret is replaced by
+// a line that says which check caught it, in the file and in the fallback.
+func TestErrorLogWithholdsASecret(t *testing.T) {
+	for name, environ := range map[string][]string{
+		"a known format":        nil,
+		"an environment value":  {"DEPLOY_TOKEN=correct-horse-staple-9"},
+		"a value given by name": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			record := map[string]string{
+				"a known format": "level=ERROR msg=\"call failed\" err=\"bad credentials: " + token + "\"\n",
+				// Only the environment says that this value is a secret.
+				"an environment value":  "level=ERROR msg=\"deploy\" arg=correct-horse-staple-9\n",
+				"a value given by name": "level=ERROR msg=\"login\" password=Hunter2024x\n",
+			}[name]
+			project := t.TempDir()
+			var fallback bytes.Buffer
+			l := NewErrorLog(project, environ, &fallback)
+			n, err := l.Write([]byte(record))
+			if err != nil || n != len(record) {
+				t.Fatalf("Write = %d, %v; want %d, nil", n, err, len(record))
+			}
+			got := read(t, filepath.Join(project, filepath.FromSlash(Dir), "errors.log"))
+			for _, secret := range []string{token, "correct-horse-staple-9", "Hunter2024x"} {
+				if strings.Contains(got, secret) {
+					t.Errorf("errors.log holds the secret: %q", got)
+				}
+			}
+			if !strings.Contains(got, "withheld") || strings.Count(got, "\n") != 1 {
+				t.Errorf("errors.log = %q, want one line saying a record was withheld", got)
+			}
+			if fallback.Len() != 0 {
+				t.Errorf("the fallback got %q, want nothing", fallback.String())
+			}
+		})
+	}
+}
+
+// TestErrorLogWithholdsWhenTheCheckCannotRun: if the project's .env cannot
+// be read, the check cannot know its values, so no record is kept.
+func TestErrorLogWithholdsWhenTheCheckCannotRun(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, ".env"), []byte("K=v\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	write(t, NewErrorLog(project, nil, io.Discard), "level=ERROR msg=anything\n")
+	got := read(t, filepath.Join(project, filepath.FromSlash(Dir), "errors.log"))
+	if strings.Contains(got, "anything") || !strings.Contains(got, "withheld") {
+		t.Errorf("errors.log = %q, want only a line saying the record was withheld", got)
+	}
+}
+
+// TestErrorLogFallsBack: a record that cannot go to errors.log goes to the
+// fallback writer, checked the same way, and Write reports the failure.
+func TestErrorLogFallsBack(t *testing.T) {
+	for name, record := range map[string]string{
+		"ordinary": "level=ERROR msg=ordinary\n",
+		"a secret": "level=ERROR err=" + token + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var fallback bytes.Buffer
+			_, err := NewErrorLog("", nil, &fallback).Write([]byte(record))
+			if err == nil {
+				t.Error("Write with no project reported no failure")
+			}
+			got := fallback.String()
+			switch name {
+			case "ordinary":
+				if got != record {
+					t.Errorf("the fallback got %q, want %q", got, record)
+				}
+			case "a secret":
+				if strings.Contains(got, token) || !strings.Contains(got, "withheld") {
+					t.Errorf("the fallback got %q, want the record withheld", got)
+				}
 			}
 		})
 	}

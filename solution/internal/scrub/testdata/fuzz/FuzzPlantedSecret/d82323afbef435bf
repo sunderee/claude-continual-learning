@@ -1,0 +1,5 @@
+go test fuzz v1
+string("0")
+string("XXXX")
+uint16(53)
+uint64(53)

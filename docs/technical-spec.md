@@ -281,14 +281,31 @@ The audit reports duplicates, stale references and instruction files over their 
 
 ## Secret checks
 
-Four layers, in `internal/scrub`:
+Four layers, in `internal/scrub`, run in this order. The first that finds something rejects the whole write. The message names the layer and what the text looks like, such as "a GitHub token", and never the value.
 
-1. Known formats: Anthropic, OpenAI, GitHub, npm, AWS, Slack and Stripe tokens, JSON Web Tokens, private key blocks, credentials inside URLs, bearer tokens.
-2. A value assigned to a name that looks secret, such as `password`, `secret`, `token` or `api_key`.
-3. Exact matches against the values in the project's `.env` and `.env.*` files and in environment variables with secret-looking names. The values are read into memory for the comparison and never stored.
-4. Strings of 20 or more characters with high entropy.
+The check reads the text of one write, such as the fields of a learning, in several forms: each field as written; with its backslash escapes undone, as a log record or a JSON string writes them; with percent-encoding decoded; with each stretch of 12 or more base64 characters decoded, when it decodes to readable text; and all fields joined, with spaces, line breaks and invisible characters such as a zero-width space taken out. The joined form catches a token spaced out or split over two fields. Only the format and value layers read it.
 
-A hit rejects the whole write with a message that names the layer and not the value.
+1. Known formats: Anthropic, OpenAI, GitHub, npm, AWS, Slack, Stripe, Google, GitLab, Hugging Face and SendGrid keys and tokens, Slack webhook addresses, Stripe webhook secrets, JSON Web Tokens, private key blocks, credentials inside URLs, bearer tokens, and `Authorization: Basic` headers that decode to a user and a password. Each expression names only the parts every token of its kind has, so a new length still matches. A match whose random part is a placeholder passes: elided with `...`, in angle brackets, a variable such as `$X`, `${X}` or `{{x}}`, a word such as `example` or `your`, `xxxx`, or fewer than four different characters. Each expression runs only near its prefixes, such as `ghp_`, so the time the check takes grows with the length of the text and no faster.
+2. A value given to a name that looks secret. A name is split into words at punctuation and changes of case, so `DB_PASSWORD`, `apiKey` and `x-api-key` read alike. A strong name holds `password`, `passwd`, `passphrase`, `pwd`, `pass`, `secret`, `token` or `credential`, or `key` after a word such as `api`, `access`, `private`, `signing`, `session` or `client`. A name with `key` alone is weak. A name that ends in a word about the secret rather than the secret, such as `url`, `file`, `id`, `path` or `ttl`, does not look secret, and neither do `PWD` and `OLDPWD`. The layer reads `name=value`, `name: value`, `name := value`, `name => value`, quoted names and values, and `name is value` in prose. The value of a strong name counts unless it is under 6 characters, a placeholder, a reference such as `process.env.API_KEY` or `GITHUB_TOKEN`, code, or one word. Words joined together count from 16 characters, as a passphrase. In prose the value must also mix letters and digits or hold a symbol, since "the token is stored" holds no secret. The value of a weak name counts when it is a UUID or looks random.
+3. Exact matches against values from the project's `.env` and `.env.*` files and from environment variables with strong or weak names. The values are read into memory for the comparison and never stored. The check keeps the value of a strong name unless it is under 8 characters, a placeholder, or one word under 16 characters. Of any other name it keeps a value only when the value looks generated: 16 or more token characters, letters with digits or in both cases, high entropy, and pieces shorter than words. That test lets through 0.2% of random 20- and 28-character base62 values. It would also hold back 13% of the Go standard library's identifiers of 16 characters or more, but a value is refused only where it appears whole. The check also keeps the password inside a URL and each random-looking piece of a value, such as the random part of a webhook address. It reads lines that are commented out, and follows a symbolic link. It skips a folder or a named pipe called `.env`. A `.env` file that cannot be read, or is larger than 1 MiB, is an error, and the write is refused: the check fails closed.
+4. Strings of 20 or more characters that look random: runs of letters, digits and `+/=_-`, split where an `=` gives a name its value. A run of hex needs a digit, a letter and an entropy of at least 0.7 of the most its length allows. Any other run needs an entropy of at least 0.8 of the most for its length and alphabet. It must also break into pieces under 2.8 characters long on average, where an identifier breaks into words, or, written in one case, have digits in two or more places and fewer than 35% vowels. A UUID passes: its hex and four hyphens never reach that entropy. A full SHA-1 or SHA-256 in hex passes when a word for a hash comes within 32 bytes before it on its line: `commit`, `commits`, `sha`, `sha1`, `sha256`, `sha512`, `hash`, `revision`, `rev`, `checksum`, `digest`, `git`, `blob` or `tree`.
+
+On 2,000 random strings of each kind, the fourth layer misses 4.3% of 20-character base62, 0.7% of 32- and 40-character base62, 0.2% of 44-character base64, 0.3% of 20-character hex, none of 32- or 40-character hex, 5.3% of 32 lowercase letters and digits, and 12.4% of 32-character base32. Of 4,890 identifiers of 20 characters or more and file paths from twelve standard library packages, it refuses 5, all names of TLS cipher suites. On 1.5 MB of hostile text the check takes at most 120 ms, against a budget of 500 ms: half of the second a hook call has.
+
+Every write of text that is not fixed in the code goes through the check. A test type-checks the program and finds each call that puts bytes on disk, and each `*os.File` handed on as something that can write. It fails if the function making the call does not call the check, or is missing from the list of writers the corpus is pushed through. An `errors.log` record that holds a secret is replaced by one line that says a record was withheld and names the layer. A record the check cannot judge, because a `.env` file cannot be read, is replaced the same way.
+
+The corpus, in `internal/scrub/scrubtest/testdata`, holds the formats and disguises as templates whose random parts are filled in when a test runs, so the repository holds nothing that looks like a real token. Each entry says whether the check must reject it, and by which layer, or let it through. Tests run every entry with eight seeds, push every entry through every writer, and plant each rejected entry in text a fuzzer chooses.
+
+The check does not catch these disguises, each an entry of the corpus:
+
+- A secret cut into pieces with words between them.
+- A secret cut into pieces kept in fields that are not next to each other.
+- A secret with a character after each of its own.
+- A secret written with look-alike letters from another alphabet.
+- A password that is one plain word, given in prose.
+- A passphrase of words in .env under a name that does not look secret.
+- A secret in the form of a UUID, with no secret-looking name before it.
+- A random hex string after a word for a hash.
 
 ## Concurrency
 
@@ -308,7 +325,7 @@ Tests are written before the code they cover. Every issue names its positive, ne
 | Layer | What it proves | How |
 |---|---|---|
 | Unit | Each package's logic | Table-driven tests with the standard `testing` package, run with `-race` |
-| Fuzz | Parsers and matchers survive hostile input | Native Go fuzzing for the ledger parser (round trip, no panic), the secret check (a planted secret is always rejected), the shell splitter, the glob matcher and the event decoder |
+| Fuzz | Parsers and matchers survive hostile input | Native Go fuzzing for the ledger parser (round trip, no panic), the secret check (a secret it rejects on its own is rejected whatever text surrounds it), the shell splitter, the glob matcher and the event decoder |
 | Contract | The program speaks Claude Code's hook protocol | Real hook payloads, recorded with `make record-payloads`, replayed against the built binary as a subprocess; golden outputs |
 | Git integration | End conditions and provenance | Real repositories created in temporary folders |
 | Tool server | The MCP protocol handling and each tool | Requests written to the server over in-process pipes, the requests Claude Code sent in a real session replayed, and one run of the built binary over real stdio |
@@ -348,6 +365,8 @@ GitHub Actions, using only actions published by GitHub and pinned to commit hash
 - A squash-merged branch cannot be proven merged; the plugin asks.
 - Guards match text. A command built at run time, or hidden inside a script file, is not caught.
 - High-entropy detection will sometimes refuse a harmless hash. The message says how to restate it.
+- The secret check misses the disguises listed under "Secret checks", and some random strings, at the rates measured there.
+- A `.env` file the program cannot read blocks every write until it can, since the secret check fails closed.
 - Two branches that both append learnings will conflict in `LEARNINGS.md` at the same place. The conflict is plain text and resolves by keeping both.
 
 ## Naming

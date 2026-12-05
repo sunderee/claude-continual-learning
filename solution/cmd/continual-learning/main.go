@@ -20,6 +20,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/sunderee/claude-continual-learning/solution"
 	"github.com/sunderee/claude-continual-learning/solution/internal/hook"
@@ -37,23 +38,23 @@ Commands:
 `
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Environ()))
 }
 
-// run carries out the command in args and returns the exit code: 0 when it
-// worked, 1 when it failed, 2 when it was called wrongly. The hook command
-// always returns 0.
-func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+// run carries out the command in args, with the environment environ as
+// NAME=value, and returns the exit code: 0 when it worked, 1 when it
+// failed, 2 when it was called wrongly. The hook command always returns 0.
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer, environ []string) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
 	switch command, rest := args[0], args[1:]; command {
 	case "hook":
-		runHook(rest, stdin, stdout, stderr, getenv)
+		runHook(rest, stdin, stdout, stderr, environ)
 		return 0
 	case "mcp":
-		return runMCP(rest, stdin, stdout, stderr, getenv)
+		return runMCP(rest, stdin, stdout, stderr, environ)
 	case "version":
 		if len(rest) > 0 {
 			fmt.Fprintln(stderr, "continual-learning: version takes no arguments")
@@ -82,8 +83,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 // errors.log, or on stderr when that cannot be written, and the event gets
 // no answer. Claude Code shows a hook's stderr only in its debug log when
 // the exit code is 0.
-func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) {
-	log := newLog(stderr, getenv)
+func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer, environ []string) {
+	log := newLog(stderr, environ)
 	if len(args) > 0 {
 		log.Error("hook failed", "err", "hook takes no arguments")
 		return
@@ -94,12 +95,12 @@ func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 
 // runMCP serves the plugin's tools until Claude Code closes stdin, and
 // returns the exit code. Claude Code starts it once per session.
-func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, environ []string) int {
 	if len(args) > 0 {
 		fmt.Fprintln(stderr, "continual-learning: mcp takes no arguments")
 		return 2
 	}
-	log := newLog(stderr, getenv)
+	log := newLog(stderr, environ)
 	server := tools.Server{Name: tools.PluginName, Version: solution.Version(), Tools: tools.Catalog(), Log: log}
 	if err := server.Serve(context.Background(), stdin, stdout); err != nil {
 		log.Error("tool server stopped", "err", err)
@@ -110,21 +111,19 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fun
 
 // newLog returns the log of the roles Claude Code starts: the project's
 // errors.log, or stderr when there is no project or the file cannot be
-// written.
-func newLog(stderr io.Writer, getenv func(string) string) *slog.Logger {
-	logTo := stderr
-	if project := getenv("CLAUDE_PROJECT_DIR"); project != "" {
-		logTo = fallback{state.NewErrorLog(project), stderr}
-	}
-	return slog.New(slog.NewTextHandler(logTo, nil)).With("version", solution.Version())
+// written. Every record passes the secret check first, wherever it goes.
+func newLog(stderr io.Writer, environ []string) *slog.Logger {
+	errorLog := state.NewErrorLog(getenv(environ, "CLAUDE_PROJECT_DIR"), environ, stderr)
+	return slog.New(slog.NewTextHandler(errorLog, nil)).With("version", solution.Version())
 }
 
-// fallback writes to w, or to other when w fails.
-type fallback struct{ w, other io.Writer }
-
-func (f fallback) Write(p []byte) (int, error) {
-	if n, err := f.w.Write(p); err == nil {
-		return n, nil
+// getenv returns the value of the variable name in environ, or "".
+func getenv(environ []string, name string) string {
+	value := ""
+	for _, kv := range environ {
+		if v, ok := strings.CutPrefix(kv, name+"="); ok {
+			value = v
+		}
 	}
-	return f.other.Write(p)
+	return value
 }

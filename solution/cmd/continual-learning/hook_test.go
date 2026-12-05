@@ -56,8 +56,13 @@ func wantAnswer(file string) string {
 	return ""
 }
 
-func env(vars map[string]string) func(string) string {
-	return func(name string) string { return vars[name] }
+// env returns an environment that holds vars, as NAME=value.
+func env(vars map[string]string) []string {
+	var out []string
+	for name, value := range vars {
+		out = append(out, name+"="+value)
+	}
+	return out
 }
 
 // hostile holds input that is not a hook event, by name.
