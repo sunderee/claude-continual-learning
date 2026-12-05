@@ -33,7 +33,10 @@ func TestAFakeGit(t *testing.T) {
 		wantErr error // nil for an error that is neither ErrUnset nor ErrNoGit
 	}{
 		{"an answer larger than a name can be", "head -c 1000000 /dev/zero | tr '\\0' a; printf '\\0'", nil},
+		// What UserName keeps of it, 64 KiB, would end with the NUL.
+		{"an answer past the most it reads", "head -c 65535 /dev/zero | tr '\\0' a; printf '\\0Mallory\\0'", nil},
 		{"an answer with no NUL at its end", "printf 'Ana'", nil},
+		{"two values", "printf 'Ana\\0Mallory\\0'", nil},
 		{"exit status 1: no value", "exit 1", gitx.ErrUnset},
 		{"another exit status", "printf 'Ana\\0'; exit 3", nil},
 		{"killed", "kill -9 $$", nil},

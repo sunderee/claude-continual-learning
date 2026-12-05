@@ -25,12 +25,18 @@ func TestCleanName(t *testing.T) {
 		{"Novak, Ana", "Novak, Ana"},
 		{"ana.novak", "ana.novak"},
 		{"Sam2", "Sam2"},
+		{"007", "007"},
+		{"Ana at Acme", "Ana at Acme"},
+		{"Ana (at home)", "Ana at home"},
+		{"Ana (works at) Acme", "Ana works at Acme"},
 		{"李小龍", "李小龍"},
 		{"محمد علي", "محمد علي"},
 		{"अनिल कुमार", "अनिल कुमार"},
-		{"Ana\u0301", "Ana\u0301"},   // a combining mark
-		{"می\u200cرا", "می\u200cرا"}, // a zero-width non-joiner, as Persian writes
+		{"Ana\u0301", "Ana\u0301"},                                           // a combining mark
+		{"می\u200cرا", "می\u200cرا"},                                         // a zero-width non-joiner, as Persian writes
+		{"\u0dc1\u0dca\u200d\u0dbb\u0dd3", "\u0dc1\u0dca\u200d\u0dbb\u0dd3"}, // a zero-width joiner, as Sinhala writes
 		{strings.Repeat("a", ledger.MaxName), strings.Repeat("a", ledger.MaxName)},
+		{strings.Repeat("\u017e", ledger.MaxName), strings.Repeat("\u017e", ledger.MaxName)}, // 100 characters, 200 bytes
 
 		// Line breaks, spaces and control characters.
 		{"Ana\nNovak", "Ana Novak"},
@@ -90,6 +96,7 @@ func TestCleanNameRefuses(t *testing.T) {
 		{"ana [at] example.com", ledger.ErrEmail},
 		{"ana { AT } example.com", ledger.ErrEmail},
 		{"ana<at>example.com", ledger.ErrEmail},
+		{"ana\uff08at\uff09example.com", ledger.ErrEmail}, // fullwidth brackets
 		{"ana\n@\nexample.com", ledger.ErrEmail},
 		{"", ledger.ErrNoName},
 		{"   ", ledger.ErrNoName},

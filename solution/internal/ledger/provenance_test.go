@@ -180,27 +180,41 @@ func TestGitIsAskedAtEachChange(t *testing.T) {
 }
 
 // TestRecordedInARepository: a learning recorded in a repository carries
-// the repository's git user and today's date, by git and the clock
-// themselves.
+// the git user and today's date, by git and the clock themselves: the
+// repository's own name, or else the person's, from the environment the
+// store is given.
 func TestRecordedInARepository(t *testing.T) {
-	env, _ := gittest.Env(t)
-	dir := t.TempDir()
-	gittest.Run(t, dir, env, "init", "-q")
-	gittest.Run(t, dir, env, "config", "--global", "user.name", "Sam")
-	gittest.Run(t, dir, env, "config", "user.name", "Ana Novak")
-	e := ruleWith(func(e *ledger.Entry) { e.SaidBy, e.RecordedBy, e.On = "", "", ledger.Date{} })
-	before := ledger.DateOf(time.Now())
-	id, err := ledger.NewStore(dir, env).Add(t.Context(), e)
-	after := ledger.DateOf(time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := entryIn(t, dir, id)
-	if got.RecordedBy != "Ana Novak" || got.SaidBy != "Ana Novak" {
-		t.Errorf("said by %q, recorded by %q; want the repository's git user", got.SaidBy, got.RecordedBy)
-	}
-	if got.On != before && got.On != after {
-		t.Errorf("on %v, want today, %v", got.On, before)
+	for _, tc := range []struct {
+		name  string
+		local string // the repository's own user.name, if any
+		want  string
+	}{
+		{name: "the repository's own name", local: "Ana Novak", want: "Ana Novak"},
+		{name: "the person's name", want: "Sam"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, _ := gittest.Env(t)
+			dir := t.TempDir()
+			gittest.Run(t, dir, env, "init", "-q")
+			gittest.Run(t, dir, env, "config", "--global", "user.name", "Sam")
+			if tc.local != "" {
+				gittest.Run(t, dir, env, "config", "user.name", tc.local)
+			}
+			e := ruleWith(func(e *ledger.Entry) { e.SaidBy, e.RecordedBy, e.On = "", "", ledger.Date{} })
+			before := ledger.DateOf(time.Now())
+			id, err := ledger.NewStore(dir, env).Add(t.Context(), e)
+			after := ledger.DateOf(time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := entryIn(t, dir, id)
+			if got.RecordedBy != tc.want || got.SaidBy != tc.want {
+				t.Errorf("said by %q, recorded by %q; want %q", got.SaidBy, got.RecordedBy, tc.want)
+			}
+			if got.On != before && got.On != after {
+				t.Errorf("on %v, want today, %v", got.On, before)
+			}
+		})
 	}
 }
 
