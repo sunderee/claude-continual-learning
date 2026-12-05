@@ -12,12 +12,13 @@ import (
 	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
 )
 
-// budget is how long parsing a file of MaxSize bytes may take: a tenth of
-// the second a hook call has, though a real ledger is a small part of
-// that size. The race detector makes the parser several times slower and
-// says nothing about its speed, so this test is built without it, and
-// make test runs it on its own.
-const budget = 100 * time.Millisecond
+// budget is how long parsing a file of MaxSize bytes may take: a quarter
+// of the second a hook call has, though a real ledger is a small part of
+// that size. On a laptop the three cases below take 16 to 50 ms; the
+// margin is for a slower CI runner. The race detector makes the parser
+// several times slower and says nothing about its speed, so this test is
+// built without it, and make test runs it on its own.
+const budget = 250 * time.Millisecond
 
 // TestParseBudget: the largest file the parser reads, of learnings or of
 // lines it cannot read, is parsed within budget.
@@ -63,7 +64,7 @@ func TestParseBudget(t *testing.T) {
 			if tt.ok && (err != nil || len(l.Entries) != n) {
 				t.Errorf("Parse gave %d learnings and %v, want %d and no error", len(l.Entries), err, n)
 			}
-			if _, isList := errors.AsType[ledger.ErrorList](err); !tt.ok && !isList {
+			if _, isList := errors.AsType[ledger.ParseErrors](err); !tt.ok && !isList {
 				t.Errorf("Parse error = %v, want a list", err)
 			}
 		})

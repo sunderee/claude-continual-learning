@@ -62,29 +62,29 @@ func swap(prefix, line string) []string {
 
 func day(y int, m time.Month, d int) ledger.Date { return ledger.Date{Year: y, Month: m, Day: d} }
 
-func readTestdata(t testing.TB, name string) []byte {
-	t.Helper()
+func readTestdata(tb testing.TB, name string) []byte {
+	tb.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	return data
 }
 
-func parse(t testing.TB, data []byte) *ledger.Ledger {
-	t.Helper()
+func parse(tb testing.TB, data []byte) *ledger.Ledger {
+	tb.Helper()
 	l, err := ledger.Parse(data)
 	if err != nil {
-		t.Fatalf("Parse: %v", err)
+		tb.Fatalf("Parse: %v", err)
 	}
 	return l
 }
 
-func render(t testing.TB, l *ledger.Ledger) []byte {
-	t.Helper()
+func render(tb testing.TB, l *ledger.Ledger) []byte {
+	tb.Helper()
 	out, err := l.Render()
 	if err != nil {
-		t.Fatalf("Render: %v", err)
+		tb.Fatalf("Render: %v", err)
 	}
 	return out
 }
@@ -100,11 +100,11 @@ func ids(l *ledger.Ledger) []string {
 // lineOf returns the number, counted from 1, of the line on which the
 // first match of s in text ends. A match over several lines picks out a
 // line that is not the first of its kind.
-func lineOf(t testing.TB, text, s string) int {
-	t.Helper()
+func lineOf(tb testing.TB, text, s string) int {
+	tb.Helper()
 	i := strings.Index(text, s)
 	if i < 0 {
-		t.Fatalf("the text does not hold %q", s)
+		tb.Fatalf("the text does not hold %q", s)
 	}
 	return strings.Count(text[:i+len(s)], "\n") + 1
 }
@@ -483,7 +483,7 @@ var brokenFiles = func() []brokenFile {
 		// it is what it says. TestRenderRefuses shows that the program never
 		// writes one there.
 		{"statement that is a section", bad(swap("Do the thing.", "## Ended")), "### L-bad001", "no statement", nil},
-		{"statement that is a learning", file(entry("### L-bad001 · rule", append([]string{"### L-forged · rule"}, std[1:]...))+goodEntry, ""), "### L-bad001", "no statement", []string{"L-forged", "L-good01"}},
+		{"statement that is a learning", file(entry("### L-bad001 · rule", append([]string{"### L-forged · rule"}, std[1:]...))+goodEntry, ""), "### L-bad001", "no statement", keep},
 	}
 }()
 
@@ -496,15 +496,15 @@ func TestErrors(t *testing.T) {
 			if l == nil {
 				t.Fatal("Parse returned no ledger")
 			}
-			list, ok := errors.AsType[ledger.ErrorList](err)
+			list, ok := errors.AsType[ledger.ParseErrors](err)
 			if !ok || len(list) == 0 {
-				t.Fatalf("Parse error = %v, want an ErrorList", err)
+				t.Fatalf("Parse error = %v, want ParseErrors", err)
 			}
 			line := 0
 			if tt.at != "" {
 				line = lineOf(t, tt.input, tt.at)
 			}
-			if !slices.ContainsFunc(list, func(e *ledger.Error) bool { return e.Line == line && strings.Contains(e.Msg, tt.msg) }) {
+			if !slices.ContainsFunc(list, func(e *ledger.LineError) bool { return e.Line == line && strings.Contains(e.Msg, tt.msg) }) {
 				t.Errorf("no error on line %d says %q; the errors are:\n%v", line, tt.msg, err)
 			}
 			lines := strings.Count(tt.input, "\n") + 1
@@ -528,7 +528,7 @@ func TestErrors(t *testing.T) {
 func TestDuplicateIDs(t *testing.T) {
 	input := file(entry("### L-dup001 · rule", std)+goodEntry+entry("### L-dup001 · decision", std)+entry("### L-dup001 · lesson", std), "")
 	l, err := ledger.Parse([]byte(input))
-	list, _ := errors.AsType[ledger.ErrorList](err)
+	list, _ := errors.AsType[ledger.ParseErrors](err)
 	first := lineOf(t, input, "### L-dup001 · rule")
 	var lines []int
 	for _, e := range list {
@@ -548,20 +548,20 @@ func TestDuplicateIDs(t *testing.T) {
 // TestErrorText: an error names its line, and a list of errors says how
 // many more there are.
 func TestErrorText(t *testing.T) {
-	if got, want := (&ledger.Error{Line: 12, Msg: "unknown field \"Owner\""}).Error(), `line 12: unknown field "Owner"`; got != want {
+	if got, want := (&ledger.LineError{Line: 12, Msg: "unknown field \"Owner\""}).Error(), `line 12: unknown field "Owner"`; got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
-	if got, want := (&ledger.Error{Msg: "the file is larger than 1048576 bytes"}).Error(), "the file is larger than 1048576 bytes"; got != want {
+	if got, want := (&ledger.LineError{Msg: "the file is larger than 1048576 bytes"}).Error(), "the file is larger than 1048576 bytes"; got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
-	list := ledger.ErrorList{{Line: 3, Msg: "a"}, {Line: 5, Msg: "b"}, {Line: 9, Msg: "c"}}
+	list := ledger.ParseErrors{{Line: 3, Msg: "a"}, {Line: 5, Msg: "b"}, {Line: 9, Msg: "c"}}
 	if got, want := list.Error(), "line 3: a (and 2 more errors)"; got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
 	if got, want := list[:1].Error(), "line 3: a"; got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
-	if err := (ledger.ErrorList{}).Err(); err != nil {
+	if err := (ledger.ParseErrors{}).Err(); err != nil {
 		t.Errorf("Err() of an empty list = %v, want nil", err)
 	}
 	if err := list.Err(); err == nil {
@@ -574,8 +574,8 @@ func TestErrorText(t *testing.T) {
 func TestErrorsInLineOrder(t *testing.T) {
 	input := file(entry("### L-bad001 · rule", append(minus("- Why:"), "- Owner: Ana"))+entry("### L-bad002 · rule", minus("- Why:"))+entry("### L-bad001 · rule", std), "")
 	_, err := ledger.Parse([]byte(input))
-	list, _ := errors.AsType[ledger.ErrorList](err)
-	if len(list) < 3 || !slices.IsSortedFunc(list, func(a, b *ledger.Error) int { return a.Line - b.Line }) {
+	list, _ := errors.AsType[ledger.ParseErrors](err)
+	if len(list) < 3 || !slices.IsSortedFunc(list, func(a, b *ledger.LineError) int { return a.Line - b.Line }) {
 		t.Errorf("errors not in line order: %v", list)
 	}
 }
@@ -849,7 +849,7 @@ func TestLimits(t *testing.T) {
 		if d := time.Since(start); d > 100*time.Millisecond {
 			t.Errorf("refusing %d bytes took %v", size, d)
 		}
-		list, _ := errors.AsType[ledger.ErrorList](err)
+		list, _ := errors.AsType[ledger.ParseErrors](err)
 		if len(list) != 1 || list[0].Line != 0 || !strings.Contains(list[0].Msg, "larger than") {
 			t.Errorf("Parse of %d bytes: error %v, want one about the size", size, err)
 		}

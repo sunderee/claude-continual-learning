@@ -59,7 +59,7 @@ func FuzzParse(f *testing.F) {
 			t.Fatal("Parse returned no ledger")
 		}
 		if err != nil {
-			list, ok := errors.AsType[ledger.ErrorList](err)
+			list, ok := errors.AsType[ledger.ParseErrors](err)
 			if !ok || len(list) == 0 {
 				t.Fatalf("Parse error %v is not a list of errors", err)
 			}
