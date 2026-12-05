@@ -1,6 +1,10 @@
 package ledger
 
-import "io"
+import (
+	"context"
+	"io"
+	"time"
+)
 
 // IDChars are the characters of an id after L-, in the order the store
 // maps random bytes to them.
@@ -21,3 +25,9 @@ func DrawID(r io.Reader) (string, error) { return drawID(r) }
 // written and before it is renamed into place. Only a child process of the
 // tests sets it, to be killed there.
 func SetBeforeRename(f func()) { beforeRename = f }
+
+// SetGitUser makes s take git's user.name from user instead of git.
+func SetGitUser(s *Store, user func(context.Context) (string, error)) { s.gitUser = user }
+
+// SetClock makes s date learnings by now instead of the program's clock.
+func SetClock(s *Store, now func() time.Time) { s.now = now }
