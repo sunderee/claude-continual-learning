@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/scrub/scrubtest"
 	"github.com/sunderee/claude-continual-learning/solution/internal/state"
@@ -39,6 +40,23 @@ var writers = map[string]writer{
 		// and writes a line break in a value as \n.
 		log := slog.New(slog.NewTextHandler(state.NewErrorLog(project, environ, logTo), nil))
 		log.Error("a corpus entry", "text", strings.Join(fields, "\n"))
+	},
+	"state.(*Folder).save": func(t *testing.T, project string, environ []string, logTo io.Writer, fields []string) {
+		t.Helper()
+		f := state.NewFolder(project, environ, slog.New(slog.NewTextHandler(logTo, nil)))
+		// A rejection is an error, and the test looks at what was written,
+		// so the errors are not needed. A session holds the most free text:
+		// failed commands and excerpts of their errors.
+		_ = f.UpdateSession(t.Context(), "corpus", func(s *state.Session) {
+			for _, field := range fields {
+				s.Failures = append(s.Failures, state.Failure{Command: field})
+			}
+		})
+		_ = f.UpdateState(t.Context(), func(s *state.State) {
+			for _, field := range fields {
+				s.Checked[field] = time.Time{}
+			}
+		})
 	},
 }
 
