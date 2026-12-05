@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("## Ended\n### L-b3x8tt·decision\n.\n- Why:.\n- Said by:m\n- Recorded by:m\n- On:2026-11-20\n- Ended:2026-12-04,#\n## Active\n### L-k7q2m9·rule\n.\n- Why:.\n- Said by:a\n- Recorded by:m\n- On:2026-12-04\n- Applies to:paths `*`\n- Until:branch `n`is merged\n- Guard:remind\n- Refs:`/`")

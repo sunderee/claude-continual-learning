@@ -556,6 +556,25 @@ func TestUnknownHeadingSkipsItsLines(t *testing.T) {
 	}
 }
 
+// TestEntriesInWrittenOrder: Parse returns the active learnings before the
+// ended ones, the order Render writes them in, even from a file whose
+// ## Ended comes first, so what it returns reads back as itself. The fuzz
+// target found this; its input is in testdata/fuzz/FuzzParse.
+func TestEntriesInWrittenOrder(t *testing.T) {
+	ended := entry("### L-end001 · rule", plus("- Ended: 2026-12-05, done"))
+	input := "# Learnings\n\n## Ended\n\n" + ended + "## Active\n\n" + goodEntry
+	l, err := ledger.Parse([]byte(input))
+	if err == nil {
+		t.Error("no error for ## Active after ## Ended")
+	}
+	if got, want := ids(l), []string{"L-good01", "L-end001"}; !slices.Equal(got, want) {
+		t.Errorf("Parse returned %v, want %v", got, want)
+	}
+	if again := parse(t, render(t, l)); !reflect.DeepEqual(again, l) {
+		t.Errorf("the rendered file reads back as\n%#v\nnot\n%#v", again, l)
+	}
+}
+
 // TestDuplicateIDs: each later use of an id names the line of the first,
 // and no learning with that id is used.
 func TestDuplicateIDs(t *testing.T) {
