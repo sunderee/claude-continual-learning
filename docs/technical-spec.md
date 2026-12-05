@@ -162,15 +162,20 @@ Use moment.js for dates.
 
 Rules of the format:
 
-- An id is `L-` plus six characters drawn at random, so two branches cannot mint the same one.
-- `Applies to` is one of `everywhere`, `paths <globs>`, `commands <patterns>`, `tasks <keywords>`.
-- `Until` is one of `date <YYYY-MM-DD>`, `branch <name> is merged`, `tag <glob> exists`, `path <p> exists`, `path <p> is gone`, or free text in quotes for a condition only a person can confirm.
-- `Guard` is `remind` or `block since <date>`.
-- A statement and each field are single lines with a length cap and no control characters.
+- An id is `L-` plus six lowercase letters or digits, drawn at random, so two branches cannot mint the same one. If two learnings have the same id, neither is used, and each later one is reported.
+- A learning is a heading `### <id> · <kind>`, where the kind is `decision`, `rule` or `lesson`, then its statement on the next line, then one field per line, written `- Name: value`. `Why`, `Said by`, `Recorded by` and `On` are required. `Applies to`, `Until`, `Guard` and `Refs` are optional. `Ended` is required under `## Ended` and refused under `## Active`. The program writes the fields in that order and reads them in any order.
+- `Applies to` is one of `everywhere`, `paths <globs>`, `commands <patterns>`, `tasks <keywords>`. A learning without it applies everywhere, and the program leaves the field out when it says everywhere.
+- `Until` is one of `date <YYYY-MM-DD>`, `` branch `<name>` is merged ``, `` tag `<glob>` exists ``, `` path `<p>` exists ``, `` path `<p>` is gone ``, or free text in double quotes for a condition only a person can confirm.
+- Globs, patterns, keywords, the items of `Refs`, and the branch, tag or path of `Until` are written in backticks; a list separates them with commas, as in `` paths `src/api/**`, `src/db/**` ``. An item cannot hold a backtick. The ledger keeps items as written; what they match is up to the scope and end-condition code.
+- `Guard` is `remind` or `block since <date>`. `Ended` is the date, a comma and the reason, as in `2026-12-04, superseded by L-9d2f4c`. A date is `YYYY-MM-DD` and must be a real day.
+- A statement, a line of the intro and the value of each field are single lines of at most 500 characters. They must be valid UTF-8 and hold no control characters, no line or paragraph separators, and no invisible formatting characters, such as a zero-width space, a change of text direction or the tag characters that can hide text from a reader. The zero-width joiner and non-joiner are allowed, since emoji and some scripts need them. A statement cannot start with `#`, `- ` or a merge conflict marker, which would make it read as a heading, a field or a conflict. The program refuses to write any value that would read back as something else, so no field can forge a heading, a field or another learning.
+- The text between the title and `## Active` is the intro. The program keeps a person's changes to it.
+- The parser also reads a file that differs from the canonical form only in ways that lose nothing: a byte-order mark, CRLF line endings, blank lines, spaces and tabs at either end of a line, spacing inside a value, fields in another order, and a missing `## Ended` heading. The program writes it back in the canonical form, with LF line endings.
+- A file larger than 1 MiB is refused whole. One of that size, of learnings or of lines the parser cannot read, parses in 16 to 50 ms on a laptop.
 - A line the parser cannot read is reported with its line number at session start. The entry it belongs to is skipped, the others still work, and the program refuses to rewrite the file until the line is fixed, so a hand edit is never lost.
 - The ended list keeps the 30 most recent entries. Git history has the rest.
 
-The exact grammar is fixed by the parser's tests in the ledger issue.
+The parser's tests in `internal/ledger` fix the rest of the grammar, and `internal/ledger/testdata/every-form.md` holds every form.
 
 ## Local state
 
