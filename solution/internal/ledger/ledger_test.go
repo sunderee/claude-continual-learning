@@ -415,6 +415,7 @@ var brokenFiles = func() []brokenFile {
 		{"no title", "## Active\n\n" + goodEntry + "## Ended\n", "## Active", "start with # Learnings", keep},
 		{"text before the title", "Notes\n# Learnings\n\n## Active\n\n" + goodEntry + "## Ended\n", "Notes", "start with # Learnings", keep},
 		{"title twice", file(goodEntry, "") + "\n# Learnings\n", "## Ended\n\n# Learnings", "second # Learnings", keep},
+		{"Ended twice", file(goodEntry, "") + "\n## Ended\n", "## Ended\n\n## Ended", "second ## Ended", keep},
 		{"title with more words", "# Learnings of the team\n\n## Active\n\n" + goodEntry + "## Ended\n", "# Learnings of the team", "start with # Learnings", keep},
 
 		// Applies to.
@@ -441,6 +442,7 @@ var brokenFiles = func() []brokenFile {
 		// Guard, Refs and Ended.
 		{"unknown guard", bad(plus("- Guard: always")), "- Guard:", "remind or block since", keep},
 		{"block without a date", bad(plus("- Guard: block")), "- Guard:", "remind or block since", keep},
+		{"block on a date", bad(plus("- Guard: block on 2026-12-06")), "- Guard:", "remind or block since", keep},
 		{"remind with a date", bad(plus("- Guard: remind since 2026-01-01")), "- Guard:", "remind or block since", keep},
 		{"block since a bad date", bad(plus("- Guard: block since 2026-1-1")), "- Guard:", "not a date", keep},
 		{"refs without backticks", bad(plus("- Refs: src/")), "- Refs:", "in backticks", keep},
@@ -455,6 +457,9 @@ var brokenFiles = func() []brokenFile {
 		{"statement too long", bad(swap("Do the thing.", strings.Repeat("a", 501))), "aaaa", "longer than 500", keep},
 		{"statement too long in runes", bad(swap("Do the thing.", strings.Repeat("é", 501))), "éééé", "longer than 500", keep},
 		{"field too long", bad(swap("- Why:", "- Why: "+strings.Repeat("b", 501))), "- Why:", "longer than 500", keep},
+		{"condition too long", bad(plus(`- Until: "` + strings.Repeat("d", 499) + `"`)), "- Until:", "longer than 500", keep},
+		{"reason too long", file(goodEntry, entry("### L-bad001 · rule", plus("- Ended: 2026-12-04, "+strings.Repeat("r", 489)))), "- Ended:", "longer than 500", keep},
+		{"refs too long", bad(plus("- Refs: `" + strings.Repeat("f", 499) + "`")), "- Refs:", "longer than 500", keep},
 		{"scope too long", bad(plus("- Applies to: paths `" + strings.Repeat("c", 495) + "`")), "- Applies to:", "longer than 500", keep},
 
 		// Characters a line must not hold.
@@ -518,6 +523,34 @@ func TestErrors(t *testing.T) {
 			}
 			if _, err := l.Render(); err != nil {
 				t.Errorf("what Parse returned does not render: %v", err)
+			}
+		})
+	}
+}
+
+// TestUnknownHeadingSkipsItsLines: the lines under a heading the ledger
+// does not have belong to it, so the heading is the one error, and none
+// of its lines is read as the intro or as lines outside a learning.
+func TestUnknownHeadingSkipsItsLines(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		intro []string
+	}{
+		{"before Active", "# Learnings\n\n## Notes\n\nSome notes.\n- Why: x\n\n## Active\n\n" + goodEntry + "## Ended\n", nil},
+		{"after Active", file("#### L-bad001 · rule\n"+strings.Join(std, "\n")+"\n\n"+goodEntry, ""), []string{intro}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l, err := ledger.Parse([]byte(tt.input))
+			if list, _ := errors.AsType[ledger.ParseErrors](err); len(list) != 1 {
+				t.Errorf("Parse gave %d errors, want 1:\n%v", len(list), list)
+			}
+			if !slices.Equal(l.Intro, tt.intro) {
+				t.Errorf("intro %q, want %q", l.Intro, tt.intro)
+			}
+			if got := ids(l); !slices.Equal(got, []string{"L-good01"}) {
+				t.Errorf("Parse returned %v, want only L-good01", got)
 			}
 		})
 	}
@@ -718,6 +751,7 @@ func TestRenderRefuses(t *testing.T) {
 			e.Until = ledger.Until{Kind: ledger.UntilConfirmed, Arg: "x\n- Guard: block since 2026-01-01"}
 		}},
 		{"until", func(e *ledger.Entry) { e.Until = ledger.Until{Kind: ledger.UntilNone, Arg: "x"} }},
+		{"until", func(e *ledger.Entry) { e.Until = ledger.Until{Kind: ledger.UntilConfirmed, Arg: strings.Repeat("d", 499)} }},
 		{"guard", func(e *ledger.Entry) { e.Guard = ledger.Guard{Mode: "always"} }},
 		{"guard", func(e *ledger.Entry) { e.Guard = ledger.Guard{Mode: ledger.Block} }},
 		{"guard", func(e *ledger.Entry) { e.Guard = ledger.Guard{Mode: ledger.Remind, Since: d} }},
@@ -725,9 +759,11 @@ func TestRenderRefuses(t *testing.T) {
 		{"refs", func(e *ledger.Entry) { e.Refs = []string{""} }},
 		{"refs", func(e *ledger.Entry) { e.Refs = []string{"a`b"} }},
 		{"refs", func(e *ledger.Entry) { e.Refs = []string{"x\ny"} }},
+		{"refs", func(e *ledger.Entry) { e.Refs = []string{strings.Repeat("f", 499)} }},
 		{"ended", func(e *ledger.Entry) { e.Ended = ledger.Ended{On: d} }},
 		{"ended", func(e *ledger.Entry) { e.Ended = ledger.Ended{Reason: "done"} }},
 		{"ended", func(e *ledger.Entry) { e.Ended = ledger.Ended{On: d, Reason: "x\n### L-cccccc · rule"} }},
+		{"ended", func(e *ledger.Entry) { e.Ended = ledger.Ended{On: d, Reason: strings.Repeat("r", 489)} }},
 	}
 	for i, tt := range tests {
 		e := valid()
@@ -817,7 +853,8 @@ func TestDates(t *testing.T) {
 	if d, err := ledger.ParseDate("0001-01-01"); err != nil || d.String() != "0001-01-01" {
 		t.Errorf("ParseDate(0001-01-01) = %v, %v", d, err)
 	}
-	for _, s := range []string{"", "2026-2-03", "2026-02-30", "26-02-03", "2026-02-03T00:00", " 2026-02-03", "2026/02/03", "２０２６-02-03", "+2026-02-03", "2026-02-03\n"} {
+	for _, s := range []string{"", "2026-2-03", "2026-02-30", "26-02-03", "2026-02-03T00:00", " 2026-02-03", "2026/02/03", "２０２６-02-03", "+2026-02-03", "2026-02-03\n",
+		"+026-12-04", "-001-01-01", "abcd-12-04", "2026-+1-04", "2026-12-+4", "2026-1a-04", "2026-12-0x"} {
 		if d, err := ledger.ParseDate(s); err == nil {
 			t.Errorf("ParseDate(%q) = %v, want an error", s, d)
 		}
