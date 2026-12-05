@@ -72,6 +72,11 @@ var beforeRename = func() {}
 // temporary file in the state folder, which then replaces LEARNINGS.md by
 // rename. A reader sees the old file or the new one, never part of either.
 // A LEARNINGS.md that is a symbolic link is refused wherever it points.
+//
+// Render validates every learning and writes each list in the order of
+// Ledger.Entries, and Parse gives the active learnings first. So a change
+// appends a new learning to Entries, and ends a learning where it stands,
+// which puts it at the top of the ended list.
 type Store struct {
 	project string
 	environ []string
@@ -111,7 +116,7 @@ func (s *Store) Add(ctx context.Context, e Entry) (string, error) {
 		if err := s.assignID(l, &e); err != nil {
 			return nil, err
 		}
-		l.Entries = slices.Insert(l.Entries, endedStart(l), e)
+		l.Entries = append(l.Entries, e)
 		return e.texts(), nil
 	})
 	if err != nil {
@@ -131,13 +136,7 @@ func (s *Store) End(ctx context.Context, id string, ended Ended) error {
 		if err != nil {
 			return nil, err
 		}
-		e := l.Entries[i]
-		e.Ended = ended
-		if err := e.Validate(); err != nil {
-			return nil, fmt.Errorf("ledger: %w", err)
-		}
-		l.Entries = slices.Delete(l.Entries, i, i+1)
-		l.Entries = slices.Insert(l.Entries, endedStart(l), e)
+		l.Entries[i].Ended = ended
 		return []string{ended.Reason}, nil
 	})
 }
@@ -158,10 +157,8 @@ func (s *Store) Supersede(ctx context.Context, old string, e Entry) (string, err
 		if err := s.assignID(l, &e); err != nil {
 			return nil, err
 		}
-		prev := l.Entries[i]
-		prev.Ended = Ended{On: e.On, Reason: "superseded by " + e.ID}
-		l.Entries[i] = e
-		l.Entries = slices.Insert(l.Entries, endedStart(l), prev)
+		l.Entries[i].Ended = Ended{On: e.On, Reason: "superseded by " + e.ID}
+		l.Entries = slices.Insert(l.Entries, i+1, e)
 		return e.texts(), nil
 	})
 	if err != nil {
@@ -180,9 +177,6 @@ func (s *Store) SetGuard(ctx context.Context, id string, g Guard) error {
 			return nil, err
 		}
 		l.Entries[i].Guard = g
-		if err := l.Entries[i].Validate(); err != nil {
-			return nil, fmt.Errorf("ledger: %w", err)
-		}
 		return nil, nil
 	})
 }
@@ -331,8 +325,7 @@ func checkNew(e *Entry) error {
 	return nil
 }
 
-// assignID gives e an id that no learning in l has, and checks that the
-// file can hold e as it is.
+// assignID gives e an id that no learning in l has.
 func (s *Store) assignID(l *Ledger, e *Entry) error {
 	for range idTries {
 		id, err := drawID(s.rand)
@@ -343,9 +336,6 @@ func (s *Store) assignID(l *Ledger, e *Entry) error {
 			continue
 		}
 		e.ID = id
-		if err := e.Validate(); err != nil {
-			return fmt.Errorf("ledger: %w", err)
-		}
 		return nil
 	}
 	return fmt.Errorf("ledger: the %d ids drawn at random were all taken", idTries)
@@ -382,19 +372,10 @@ func find(l *Ledger, id string) (int, error) {
 	return i, nil
 }
 
-// endedStart returns the index of the first ended learning in l, where
-// the ended list starts: active learnings come first.
-func endedStart(l *Ledger) int {
-	if i := slices.IndexFunc(l.Entries, func(e Entry) bool { return !e.Ended.IsZero() }); i >= 0 {
-		return i
-	}
-	return len(l.Entries)
-}
-
 // capEnded keeps the MaxEnded learnings of l that ended last, by their
-// dates, and of two that ended on the same day, the one higher in the
-// list, since a learning that ends goes to its top. The rest keep their
-// order.
+// dates, and of two that ended on the same day, the one first in Entries,
+// which Render writes higher in the list. A learning that ends goes to its
+// top. The rest keep their order.
 func capEnded(l *Ledger) {
 	var ended []int
 	for i, e := range l.Entries {
