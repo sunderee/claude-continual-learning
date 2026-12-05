@@ -12,8 +12,9 @@ import (
 	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
 )
 
-// TestReadOnly: a read-only LEARNINGS.md, or project folder, is an error,
-// not a panic, and the file is left as it is.
+// TestReadOnly: a change to a read-only LEARNINGS.md, or project folder,
+// is an error, not a panic, and the file is left as it is. A read-only
+// file is still read.
 func TestReadOnly(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes to read-only files")
@@ -40,6 +41,10 @@ func TestReadOnly(t *testing.T) {
 		}
 		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o444 {
 			t.Errorf("the file is now %v, %v", info, err)
+		}
+		// A file a person made read-only is still read.
+		if l, err := ledger.NewStore(dir, nil).Read(); err != nil || len(l.Entries) != 10 {
+			t.Errorf("Read = %v, %v; want the ten learnings", l, err)
 		}
 	})
 

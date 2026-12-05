@@ -914,23 +914,51 @@ func TestHandEditsAreKept(t *testing.T) {
 	}
 }
 
-// TestTooLarge: a change that would make the file larger than the parser
-// reads is refused, and the file is left as it is.
-func TestTooLarge(t *testing.T) {
+// fullFile returns a canonical file that one more learning, ruleBlock,
+// makes size bytes long. Its intro takes the room.
+func fullFile(t *testing.T, size int) string {
+	t.Helper()
+	// The title and the two headings take 34 bytes, and a learning a blank
+	// line and its block. Each line of the intro takes a line break too.
+	room := size - 35 - len(ruleBlock)
 	l := ledger.New()
-	l.Intro = slices.Repeat([]string{strings.Repeat("x", 499)}, (ledger.MaxSize-40)/500)
+	l.Intro = slices.Repeat([]string{strings.Repeat("x", 499)}, (room-2)/500)
+	l.Intro = append(l.Intro, strings.Repeat("y", room-500*len(l.Intro)-1))
 	base := string(render(t, l))
-	if len(base) > ledger.MaxSize || len(base)+len(ruleBlock) <= ledger.MaxSize {
-		t.Fatalf("the file is %d bytes, and the learning %d: the test needs a file that one more learning takes over %d",
-			len(base), len(ruleBlock), ledger.MaxSize)
+	if len(base)+1+len(ruleBlock) != size {
+		t.Fatalf("the file is %d bytes, and the learning makes it %d, not %d", len(base), len(base)+1+len(ruleBlock), size)
 	}
-	dir := newProject(t, base)
-	if _, err := newStore(dir, "L-a1b2c3").Add(t.Context(), rule()); !errors.Is(err, ledger.ErrTooLarge) {
-		t.Errorf("got %v, want ErrTooLarge", err)
-	}
-	if ledgerIn(t, dir) != base {
-		t.Error("the file changed")
-	}
+	return base
+}
+
+// TestTooLarge: a change that would make the file larger than the parser
+// reads is refused, and the file is left as it is. One that makes it
+// exactly that large goes through.
+func TestTooLarge(t *testing.T) {
+	t.Run("a byte over", func(t *testing.T) {
+		base := fullFile(t, ledger.MaxSize+1)
+		dir := newProject(t, base)
+		if _, err := newStore(dir, "L-a1b2c3").Add(t.Context(), rule()); !errors.Is(err, ledger.ErrTooLarge) {
+			t.Errorf("got %v, want ErrTooLarge", err)
+		}
+		if ledgerIn(t, dir) != base {
+			t.Error("the file changed")
+		}
+	})
+
+	t.Run("exactly the limit", func(t *testing.T) {
+		dir := newProject(t, fullFile(t, ledger.MaxSize))
+		s := newStore(dir, "L-a1b2c3")
+		if _, err := s.Add(t.Context(), rule()); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(ledgerIn(t, dir)); n != ledger.MaxSize {
+			t.Errorf("the file is %d bytes, want %d", n, ledger.MaxSize)
+		}
+		if l, err := s.Read(); err != nil || len(l.Entries) != 1 {
+			t.Errorf("Read = %v, %v; want the learning", l, err)
+		}
+	})
 }
 
 // TestRead: Read gives what the file holds, an empty ledger if there is
