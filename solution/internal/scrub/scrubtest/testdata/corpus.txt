@@ -265,9 +265,9 @@ gap - a secret cut into pieces with words between them
 gap - a secret cut into pieces kept in fields that are not next to each other
 	let t = ghp_{base62:36}
 	{$t:0:14}
-	a field in between
+	Said in the stand-up.
 	{$t:14:28}
-	another field
+	Recorded today.
 	{$t:28:40}
 gap - a secret with a character after each of its own
 	let t = ghp_{base62:36}

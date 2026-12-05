@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -120,7 +121,7 @@ type Filler struct {
 // NewFiller fills in testdata/env.txt with values drawn from seed.
 func NewFiller(seed uint64) (*Filler, error) {
 	f := &Filler{files: map[string]string{}, env: map[string]string{}, named: map[string]string{}}
-	rng := rand.New(rand.NewPCG(seed, 0x5eed))
+	rng := rand.New(rand.NewPCG(seed, 0x5eed)) //nolint:gosec // G404: test data drawn from a seed, so a run can be repeated.
 	for i, line := range strings.Split(envText, "\n") {
 		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -146,11 +147,7 @@ func NewFiller(seed uint64) (*Filler, error) {
 
 // Files returns the .env files to put at the project root: name, content.
 func (f *Filler) Files() map[string]string {
-	out := make(map[string]string, len(f.files))
-	for name, content := range f.files {
-		out[name] = content
-	}
-	return out
+	return maps.Clone(f.files)
 }
 
 // Environ returns the environment variables, as NAME=value.
@@ -162,11 +159,8 @@ func (f *Filler) Environ() []string {
 // random parts from seed, and the random parts it drew or took from the
 // .env files: the secret text a write must never keep.
 func (f *Filler) Fill(e Entry, seed uint64) (fields, secrets []string, err error) {
-	rng := rand.New(rand.NewPCG(seed, uint64(e.Line)))
-	vars := map[string]string{}
-	for name, value := range f.named {
-		vars[name] = value
-	}
+	rng := rand.New(rand.NewPCG(seed, uint64(e.Line))) //nolint:gosec // G404: test data drawn from a seed, so a run can be repeated.
+	vars := maps.Clone(f.named)
 	var drawn []string
 	for _, l := range e.lets {
 		value, err := fill(l.template, rng, vars, &drawn, f.env)
@@ -269,7 +263,7 @@ func expand(item string, rng *rand.Rand, vars map[string]string, drawn *[]string
 		}
 		part, err := slice(value, bounds)
 		return note(part), err
-	case alphabets[op] != "":
+	case alphabets[op] != "" && !strings.HasPrefix(arg, "$"):
 		// {alphabet:N} or {alphabet:N>name}
 		count, name, store := strings.Cut(arg, ">")
 		n, err := strconv.Atoi(count)

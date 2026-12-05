@@ -18,22 +18,22 @@ import (
 var seeds = []uint64{1, 2, 3, 4, 5, 6, 7, 8}
 
 // project writes the corpus's .env files into a new folder and returns it.
-func project(t testing.TB, f *scrubtest.Filler) string {
-	t.Helper()
-	dir := t.TempDir()
+func project(tb testing.TB, f *scrubtest.Filler) string {
+	tb.Helper()
+	dir := tb.TempDir()
 	for name, content := range f.Files() {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 	}
 	return dir
 }
 
-func corpus(t testing.TB) []scrubtest.Entry {
-	t.Helper()
+func corpus(tb testing.TB) []scrubtest.Entry {
+	tb.Helper()
 	entries, err := scrubtest.Corpus()
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	return entries
 }
@@ -72,7 +72,7 @@ func TestCorpus(t *testing.T) {
 			err = c.Check(fields...)
 			switch e.Expect {
 			case scrubtest.Reject:
-				var found *scrub.Found
+				var found *scrub.SecretError
 				if !errors.As(err, &found) {
 					t.Errorf("seed %d, %v: got %v, want it rejected\n%q", seed, e, err, fields)
 					continue
@@ -103,7 +103,8 @@ func TestCorpusCoversTheSpec(t *testing.T) {
 		kinds[e.Expect]++
 		if e.Expect == scrubtest.Reject {
 			layers[e.Layer]++
-			all.WriteString(strings.ToLower(e.Description) + "\n")
+			all.WriteString(strings.ToLower(e.Description))
+			all.WriteByte('\n')
 		}
 	}
 	for _, kind := range []scrubtest.Expect{scrubtest.Reject, scrubtest.Pass, scrubtest.Gap} {
@@ -163,13 +164,14 @@ func TestGitHashContext(t *testing.T) {
 		{h40, false},
 		{h64, false},
 		{"commit\n" + h40, false},
+		{`msg="commit\n` + h40, false}, // a line break as a log record writes it
 		{"commitment " + h40, false},
 		{"the previous key was " + h40, false},
 		{"revoked " + h40, false},
 		{"commit, and then after a long while the key " + h40, false},
 		{"commit " + h40[:39], false},
 		{"commit " + h40 + "0", false},
-		{"commit " + strings.Repeat("ab12", 8), false},
+		{"commit " + h40[:32], false},
 	}
 	c, err := scrub.New("", nil)
 	if err != nil {
@@ -186,9 +188,9 @@ func TestGitHashContext(t *testing.T) {
 	}
 }
 
-func TestFoundMessage(t *testing.T) {
+func TestSecretErrorMessage(t *testing.T) {
 	for _, layer := range []scrub.Layer{scrub.Format, scrub.Name, scrub.Env, scrub.Entropy} {
-		f := &scrub.Found{Layer: layer, What: "a GitHub token"}
+		f := &scrub.SecretError{Layer: layer, What: "a GitHub token"}
 		msg := f.Error()
 		if !strings.HasPrefix(msg, "scrub: ") {
 			t.Errorf("%v: %q does not start with the package name", layer, msg)
@@ -197,36 +199,36 @@ func TestFoundMessage(t *testing.T) {
 			t.Errorf("%v: no advice on how to restate it", layer)
 		}
 	}
-	if (&scrub.Found{Layer: scrub.Entropy}).Advice() == (&scrub.Found{Layer: scrub.Env}).Advice() {
+	if (&scrub.SecretError{Layer: scrub.Entropy}).Advice() == (&scrub.SecretError{Layer: scrub.Env}).Advice() {
 		t.Error("the advice for a random-looking string does not say what to do with a hash")
 	}
 }
 
-// TestDotEnv: how .env files are read.
+// TestDotEnv: how .env files are read. The value is caught by no other
+// layer, so a rejection shows that the file was read.
 func TestDotEnv(t *testing.T) {
-	const secret = "Zq8vLmN3pX2wRt5yKb7c"
+	const secret = "hunter2x99"
 	tests := []struct {
 		name    string
 		file    string // the file's name
 		content string
-		text    string // text to check
 		reject  bool
 	}{
-		{"plain", ".env", "K=" + secret + "\n", "x " + secret + " y", true},
-		{"export", ".env", "export K=" + secret, secret, true},
-		{"double quotes", ".env", `K="` + secret + `"`, secret, true},
-		{"single quotes", ".env", "K='" + secret + "'", secret, true},
-		{"spaces around", ".env", "K = " + secret + "  ", secret, true},
-		{"inline comment", ".env", "K=" + secret + " # the key", secret, true},
-		{"CRLF", ".env", "A=1\r\nK=" + secret + "\r\nB=2\r\n", secret, true},
-		{"byte-order mark", ".env", "\ufeffK=" + secret, secret, true},
-		{"a later file", ".env.staging", "K=" + secret, secret, true},
-		{"multi-line value", ".env", "K=\"first line\n" + secret + "\nlast\"\n", secret, true},
-		{"escaped newline", ".env", `K="` + secret + `\nmore"`, secret, true},
-		{"commented out", ".env", "# K=" + secret, secret, true},
-		{"not a .env file", "env", "K=" + secret, secret, false},
-		{"a .envrc", ".envrc", "export K=" + secret, secret, false},
-		{"another word", ".environment", "K=" + secret, secret, false},
+		{"plain", ".env", "DB_PASSWORD=" + secret + "\n", true},
+		{"export", ".env", "export DB_PASSWORD=" + secret, true},
+		{"double quotes", ".env", `DB_PASSWORD="` + secret + `"`, true},
+		{"single quotes", ".env", "DB_PASSWORD='" + secret + "'", true},
+		{"spaces around", ".env", "DB_PASSWORD = " + secret + "  ", true},
+		{"inline comment", ".env", "DB_PASSWORD=" + secret + " # the key", true},
+		{"CRLF", ".env", "A=1\r\nDB_PASSWORD=" + secret + "\r\nB=2\r\n", true},
+		{"byte-order mark", ".env", "\ufeffDB_PASSWORD=" + secret, true},
+		{"a later file", ".env.staging", "DB_PASSWORD=" + secret, true},
+		{"multi-line value", ".env", "DB_PASSWORD=\"first line\n" + secret + "\nlast\"\n", true},
+		{"escaped newline", ".env", `DB_PASSWORD="` + secret + `\nmore"`, true},
+		{"commented out", ".env", "# DB_PASSWORD=" + secret, true},
+		{"not a .env file", "env", "DB_PASSWORD=" + secret, false},
+		{"a .envrc", ".envrc", "export DB_PASSWORD=" + secret, false},
+		{"another word", ".environment", "DB_PASSWORD=" + secret, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -238,11 +240,12 @@ func TestDotEnv(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = c.Check(tt.text)
-			if tt.reject && err == nil {
-				t.Errorf("the value was let through")
-			}
-			if !tt.reject && err != nil {
+			err = c.Check("x " + secret + " y")
+			var found *scrub.SecretError
+			switch {
+			case tt.reject && (!errors.As(err, &found) || found.Layer != scrub.Env):
+				t.Errorf("got %v, want the env layer to reject it", err)
+			case !tt.reject && err != nil:
 				t.Errorf("got %v, want it let through", err)
 			}
 		})
@@ -284,6 +287,11 @@ func TestDotEnvValues(t *testing.T) {
 		{"SORT_KEY=created_at", "created_at", false},
 		{"WEBHOOK=https://example.com/hooks/Zq8vLmN3pX2wRt5yKb7c", "Zq8vLmN3pX2wRt5yKb7c", true},
 		{"CALLBACK_SIGNATURE=Zq8vLmN3pX2wRt5yKb7c", "Zq8vLmN3pX2wRt5yKb7c", true},
+		// Capitals in runs make it read as words to the random-looking
+		// strings check, but not to the looser test for .env values.
+		{"CALLBACK_SIGNATURE=MNBuoXFTgroYGMJV6MTRDDZCtwBd", "MNBuoXFTgroYGMJV6MTRDDZCtwBd", true},
+		{"APP_TITLE=PersistentVolumeClaim2", "PersistentVolumeClaim2", false},
+		{"BUCKET=acme-assets-prod-2024", "acme-assets-prod-2024", false},
 		{"APP_NAME=Acme Portal", "Acme Portal", false},
 		// The @ is joined on at run time, so ./check does not take the line for credentials.
 		{"DATABASE_URL=postgres://app:Pw4Db2024x" + "@db:5432/app", "Pw4Db2024x", true},
@@ -299,7 +307,7 @@ func TestDotEnvValues(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = c.Check("The value is " + tt.text + " here.")
-			var found *scrub.Found
+			var found *scrub.SecretError
 			switch {
 			case tt.reject && (!errors.As(err, &found) || found.Layer != scrub.Env):
 				t.Errorf("got %v, want the env layer to reject it", err)
@@ -307,6 +315,157 @@ func TestDotEnvValues(t *testing.T) {
 				t.Errorf("got %v, want it let through", err)
 			}
 		})
+	}
+}
+
+// TestFormatPositions: a token is taken for its known format wherever it
+// stands, also among many prefixes of that format. A format defined by its
+// spaces, such as a bearer token, must stand as a word of its own; any
+// other is found inside a longer word too, in the text with its spaces
+// taken out.
+func TestFormatPositions(t *testing.T) {
+	token := "gh" + "p_" + strings.Repeat("Zq8vLmN3pX2w", 3)
+	// The @ is joined on at run time, so ./check does not take the line for credentials.
+	creds := "postgres://app:Pw4Db2024x" + "@db:5432/app"
+	bearer := "Bearer " + strings.Repeat("Zq8vLmN3pX2w", 2)
+	// A zero-width space every four characters keeps the token from all
+	// but the joined text, where it runs on into what follows it.
+	var hidden string
+	for i := 0; i < len(token); i += 4 {
+		hidden += token[i:min(i+4, len(token))] + "\u200b"
+	}
+	tests := []struct {
+		text   string
+		format bool
+	}{
+		{hidden, true},
+		{hidden + "\nXXXX", true},
+		{"ghp_" + strings.Repeat("x", 40) + "\n" + hidden, true},
+		{"xoxb-xxxxx" + hidden, true},
+		{token, true},
+		{"(" + token + ")", true},
+		{"x " + token, true},
+		{token + " x", true},
+		{"\n" + token + "\n", true},
+		{"ghp_ " + token, true},
+		{strings.Repeat("ghp_ ", 1000) + token, true},
+		{strings.Repeat("ghp_", 1000) + " " + token, true},
+		{"x" + token, true},
+		{"_" + token, true},
+		{"ghp_" + token, true},
+		{creds, true},
+		{"db " + creds + " and more", true},
+		{strings.Repeat("a", 300) + creds, true}, // a scheme longer than the check looks back
+		{"https://example.com/a:b" + "@c", false},
+		{bearer, true},
+		{"x " + bearer + " y", true},
+		{"x" + bearer, false},
+		{"xBasic " + "ZGVwbG95OlpxOHZMbU4zcFgydw==", false},
+		{"Basic " + "ZGVwbG95OlpxOHZMbU4zcFgydw==", true},
+	}
+	c, err := scrub.New("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range tests {
+		err := c.Check(tt.text)
+		var found *scrub.SecretError
+		if got := errors.As(err, &found) && found.Layer == scrub.Format; got != tt.format {
+			t.Errorf("Check(%.60q): got %v, want a known format %v", tt.text, err, tt.format)
+		}
+	}
+}
+
+// TestNames: how the name layer reads a name and the value given to it.
+func TestNames(t *testing.T) {
+	tests := []struct {
+		text   string
+		reject bool
+	}{
+		{"password = SessionStore", true},
+		{"x-api-key: hunter2x99", true},
+		{"apiKey => 'hunter2x99'", true},
+		{`{"client_secret": "hunter2x99"}`, true},
+		{"The API key is hunter2x99.", true}, // a strong name in two words
+		{"The key is hunter2x99.", false},    // key alone is weak, and the value does not look random
+		{"cache_key = user_profile_v2", false},
+		{"key: Zq8vLmN3pX2wRt5yKb7c", true},
+		{"The token is Sess10nSt0re.", true},
+		{"The token is SessionStore.", false}, // in prose a value needs a digit or a symbol
+		{"The password is stored in the vault.", false},
+		{"API_KEY_ID=hunter2x99", false},
+		{"PASSWORD_FILE=/run/secrets/db", false},
+		{"token: process.env.API_TOKEN", false},
+		{"password: <your password>", false},
+	}
+	c, err := scrub.New("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range tests {
+		err := c.Check(tt.text)
+		var found *scrub.SecretError
+		switch {
+		case tt.reject && (!errors.As(err, &found) || found.Layer != scrub.Name):
+			t.Errorf("Check(%q): got %v, want the name layer to reject it", tt.text, err)
+		case !tt.reject && err != nil:
+			t.Errorf("Check(%q): got %v, want it let through", tt.text, err)
+		}
+	}
+}
+
+// TestUUIDs: a UUID is no secret to the random-looking strings check, also
+// where it runs on into a path or a short word.
+func TestUUIDs(t *testing.T) {
+	const id = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+	c, err := scrub.New("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{
+		id,
+		strings.ToUpper(id),
+		"GET /api/v2/users/" + id + "/sessions",
+		"x9Kq/" + id,
+		"Zq8v+" + id + "+Lm3N",
+		id + "/" + id,
+	} {
+		if err := c.Check(text); err != nil {
+			t.Errorf("Check(%q): got %v, want it let through", text, err)
+		}
+	}
+}
+
+// TestEscapedText: a secret is found in text with backslash escapes, as a
+// log record or a JSON string writes it, and escapes alone are no secret.
+func TestEscapedText(t *testing.T) {
+	const hex32 = "48913722c08340f63d71767289d334be"
+	token := "gh" + "p_" + strings.Repeat("Zq8vLmN3pX2w", 3)
+	tests := []struct {
+		text  string
+		layer scrub.Layer // 0 for none
+	}{
+		{`{\"token\": \"A5Ck6dc2u2OQ99\"}`, scrub.Name},
+		{`msg="deploy failed" text="line one\n` + hex32 + `"`, scrub.Entropy},
+		{`text=` + hex32, scrub.Entropy},
+		{`a\tb\n` + token, scrub.Format},
+		{`msg="build failed" err="exit status 1"`, 0},
+		{`path=C:\\Users\\build\\new\\table`, 0},
+		{`{\"name\": \"value\", \"tags\": [\"a\", \"b\"]}`, 0},
+	}
+	c, err := scrub.New("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range tests {
+		err := c.Check(tt.text)
+		var found *scrub.SecretError
+		switch {
+		case tt.layer == 0 && err != nil:
+			t.Errorf("Check(%q): got %v, want it let through", tt.text, err)
+		case tt.layer != 0 && (!errors.As(err, &found) || found.Layer != tt.layer):
+			t.Errorf("Check(%q): got %v, want the %v layer to reject it", tt.text, err, tt.layer)
+		}
 	}
 }
 
@@ -322,6 +481,7 @@ func TestEnvironment(t *testing.T) {
 		{"DB_PASSWORD=" + value, true},
 		{"client_secret=" + value, true},
 		{"MY_SERVICE_PASS=" + value, true},
+		{"CACHE_KEY=" + value, true}, // a weak name, and a value that looks generated
 		{"PWD=/" + value, false},
 		{"OLDPWD=/" + value, false},
 		{"EDITOR=" + value, false},
@@ -336,7 +496,7 @@ func TestEnvironment(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = c.Check("use " + value + " here")
-			var found *scrub.Found
+			var found *scrub.SecretError
 			switch {
 			case tt.reject && (!errors.As(err, &found) || found.Layer != scrub.Env):
 				t.Errorf("got %v, want the env layer to reject it", err)

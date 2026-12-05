@@ -4,6 +4,7 @@ import (
 	"errors"
 	"go/scanner"
 	"go/token"
+	"io/fs"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -38,7 +39,8 @@ func TestEntropyOnRandomStrings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rng := rand.New(rand.NewPCG(7, 7))
+	// A fixed seed, so the rates are the same on every run.
+	rng := rand.New(rand.NewPCG(7, 7)) //nolint:gosec // G404: test data, not a secret.
 	const n = 2000
 	for _, tt := range tests {
 		missed := 0
@@ -67,17 +69,16 @@ func TestEntropyOnGoIdentifiers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := filepath.Join(strings.TrimSpace(string(out)), "src")
+	goroot := os.DirFS(filepath.Join(strings.TrimSpace(string(out)), "src"))
 	seen := map[string]bool{}
 	for _, pkg := range []string{"net/http", "go/types", "os", "encoding/json", "crypto/tls", "database/sql",
 		"text/template", "cmd/go/internal/modload", "runtime/pprof", "archive/tar", "net/netip", "log/slog"} {
-		err := filepath.WalkDir(filepath.Join(src, filepath.FromSlash(pkg)), func(path string, d os.DirEntry, err error) error {
+		err := fs.WalkDir(goroot, pkg, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
 				return err
 			}
-			rel, _ := filepath.Rel(src, path)
-			seen[filepath.ToSlash(rel)] = true
-			data, err := os.ReadFile(path)
+			seen[path] = true
+			data, err := fs.ReadFile(goroot, path)
 			if err != nil {
 				return err
 			}
@@ -146,9 +147,8 @@ func FuzzCheck(f *testing.F) {
 		if first == nil {
 			return
 		}
-		var found *scrub.Found
-		if !errors.As(first, &found) {
-			t.Fatalf("the error %v is not a *Found", first)
+		if _, ok := errors.AsType[*scrub.SecretError](first); !ok {
+			t.Fatalf("the error %v is not a *SecretError", first)
 		}
 		if !known[first.Error()] {
 			t.Fatalf("the message %q is not one of the fixed ones", first.Error())

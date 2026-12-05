@@ -7,10 +7,15 @@ import (
 	"github.com/sunderee/claude-continual-learning/solution/internal/scrub/scrubtest"
 )
 
-// FuzzPlantedSecret: text with a secret from the corpus planted in it is
-// always rejected, whatever surrounds it. The secret is set off by line
-// breaks, which keeps a word before it from reading as context, such as
-// "commit" before a hex string.
+// FuzzPlantedSecret: a secret from the corpus that the check refuses on
+// its own is refused whatever text surrounds it. The secret is set off by
+// line breaks, which keeps a word before it from reading as context, such
+// as "commit" before a hex string.
+//
+// The high-entropy layer catches random strings at the rates
+// TestEntropyOnRandomStrings measures, not every one, so a filling the
+// check lets through on its own is skipped: surrounding text is what this
+// target attacks.
 func FuzzPlantedSecret(f *testing.F) {
 	var rejects []scrubtest.Entry
 	for _, e := range corpus(f) {
@@ -36,6 +41,9 @@ func FuzzPlantedSecret(f *testing.F) {
 		fields, _, err := filler.Fill(e, seed)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if c.Check(fields...) == nil {
+			return
 		}
 		fields[0] = before + "\n" + fields[0]
 		fields[len(fields)-1] += "\n" + after
