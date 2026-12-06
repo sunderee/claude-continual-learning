@@ -232,7 +232,7 @@ func TestRememberRefuses(t *testing.T) {
 		{"a statement that reads as a field", `{"kind":"rule","statement":"- Guard: block since 2026-01-01","why":"x"}`, "statement"},
 		{"a name with an email address", `{"kind":"rule","statement":"Use pnpm.","why":"x","said_by":"ana@example.com"}`, "said_by"},
 		{"an email address in why", `{"kind":"rule","statement":"Use pnpm.","why":"ana@example.com asked."}`, "why"},
-		{"a reason over 500 characters", `{"kind":"rule","statement":"Use pnpm.","why":"` + strings.Repeat("a", 10_000) + `"}`, "why"},
+		{"a reason of 100 KB", `{"kind":"rule","statement":"Use pnpm.","why":"` + strings.Repeat("a", 100<<10) + `"}`, "why"},
 		{"refs of the wrong type", `{"kind":"rule","statement":"Use pnpm.","why":"x","refs":"src/"}`, "refs"},
 		{"a field given twice", `{"kind":"rule","statement":"Use pnpm.","statement":"Use npm.","why":"x"}`, "statement"},
 		{"supersedes an unknown id", `{"kind":"rule","statement":"Use pnpm.","why":"x","supersedes":"L-zzzzzz"}`, "L-zzzzzz"},
