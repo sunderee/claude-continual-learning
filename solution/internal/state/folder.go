@@ -340,7 +340,8 @@ func update[T any, P interface {
 
 // save writes v to the file name in dir, if its ids are ids and the
 // secret check lets it through: first to name.tmp, which then replaces
-// name. A write cut short leaves name as it was.
+// name. A write cut short leaves name as it was. A session's failures
+// that the check refuses are dropped first, and the rest is checked.
 func (f *Folder) save(dir *os.Root, name string, v stored) error {
 	if err := checkIDs(v); err != nil {
 		return err
@@ -348,6 +349,9 @@ func (f *Folder) save(dir *os.Root, name string, v stored) error {
 	checker, err := scrub.New(f.project, f.environ)
 	if err != nil {
 		return err
+	}
+	if d, ok := v.(interface{ dropSecrets(func(...string) error) }); ok {
+		d.dropSecrets(checker.Check)
 	}
 	if err := checker.Check(v.texts()...); err != nil {
 		return err

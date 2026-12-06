@@ -14,7 +14,8 @@ import (
 // Nudge is added to the context of a prompt that has cues: one line.
 const Nudge = "The person's prompt may state a decision, rule, preference or correction meant to last beyond this task. " +
 	"If it does, record it now with the remember tool, in one call, then mention it in one line; " +
-	"if it is a one-off request or a question, record nothing."
+	"a correction of which command to run is a lesson, with applies_to commands and the command it corrects. " +
+	"If it is a one-off request or a question, record nothing."
 
 // Backstop is the reason given at Stop when a prompt had cues and nothing
 // was recorded: Claude reads it and goes on once more.

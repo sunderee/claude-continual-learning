@@ -99,7 +99,8 @@ func TestHasCue(t *testing.T) {
 }
 
 // TestTexts: the nudge is one line, and both texts tell Claude
-// to use remember and to let it go when there is nothing to record.
+// to use remember and to let it go when there is nothing to record. The
+// nudge says how a correction of a command is recorded.
 func TestTexts(t *testing.T) {
 	if strings.Contains(capture.Nudge, "\n") {
 		t.Errorf("the nudge is more than one line: %q", capture.Nudge)
@@ -108,6 +109,11 @@ func TestTexts(t *testing.T) {
 		if !strings.Contains(text, "remember") || !strings.Contains(text, "one-off") {
 			t.Errorf("the %s does not name remember or say to skip a one-off: %q", name, text)
 		}
+	}
+	// A correction of which command to run is recorded as a lesson about
+	// the command it corrects.
+	if !strings.Contains(capture.Nudge, "lesson") || !strings.Contains(capture.Nudge, "applies_to commands") {
+		t.Errorf("the nudge does not say how to record a correction of a command: %q", capture.Nudge)
 	}
 }
 

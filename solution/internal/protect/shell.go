@@ -35,6 +35,11 @@ const (
 	maxDirs     = 64
 )
 
+// OnlyReads reports whether the command name, by the last part of its
+// path, only reads the files it names or opens none, as the check of
+// shell commands takes it: cat, grep, ls, test and the like.
+func OnlyReads(name string) bool { return readers[path.Base(name)] }
+
 // readers are commands that only read the files they name, and commands
 // that open no file at all.
 var readers = set(

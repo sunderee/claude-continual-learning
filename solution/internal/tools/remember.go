@@ -6,12 +6,14 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
+	"github.com/sunderee/claude-continual-learning/solution/internal/scope"
 	"github.com/sunderee/claude-continual-learning/solution/internal/scrub"
 	"github.com/sunderee/claude-continual-learning/solution/internal/state"
 	"github.com/sunderee/claude-continual-learning/solution/internal/until"
@@ -46,6 +48,9 @@ func (l *learnings) remember(ctx context.Context, args jsontext.Value) (string, 
 	var a rememberArgs
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", notRecorded(fmt.Errorf("the arguments do not fit the input schema: %w", err))
+	}
+	if err := l.checkSecrets(a); err != nil {
+		return "", notRecorded(err)
 	}
 	e, err := a.entry()
 	if err != nil {
@@ -83,6 +88,22 @@ func (l *learnings) remember(ctx context.Context, args jsontext.Value) (string, 
 	return b.String(), nil
 }
 
+// checkSecrets runs the secret check over every text argument of a, as
+// the store will over the learning, before any other check: a secret in
+// any argument refuses the whole call with the advice how to restate it,
+// whatever else is wrong with the call. With no project, the store
+// refuses the call anyway.
+func (l *learnings) checkSecrets(a rememberArgs) error {
+	if !filepath.IsAbs(l.project) {
+		return nil
+	}
+	check, err := scrub.New(l.project, l.environ)
+	if err != nil {
+		return err
+	}
+	return check.Check(slices.Concat([]string{a.Kind, a.Statement, a.Why, a.SaidBy, a.AppliesTo, a.Until}, a.Refs, []string{a.Supersedes})...)
+}
+
 // Recorded reports whether text, what a call of remember returned, says
 // that a learning was recorded. Every other answer, a refusal included,
 // starts "not recorded".
@@ -94,7 +115,7 @@ func Recorded(text string) bool {
 // store, or the first field the ledger cannot hold. It checks the fields
 // before the store takes its lock, as the store would check them after.
 func (a *rememberArgs) entry() (ledger.Entry, error) {
-	scope, err := parseScope(a.AppliesTo)
+	sc, err := parseScope(a.AppliesTo)
 	if err != nil {
 		return ledger.Entry{}, err
 	}
@@ -113,7 +134,7 @@ func (a *rememberArgs) entry() (ledger.Entry, error) {
 		Statement: oneLine(a.Statement),
 		Why:       oneLine(a.Why),
 		SaidBy:    strings.TrimSpace(a.SaidBy),
-		AppliesTo: scope,
+		AppliesTo: sc,
 		Until:     until,
 		Refs:      refs,
 	}
@@ -127,17 +148,34 @@ func (a *rememberArgs) entry() (ledger.Entry, error) {
 // parseScope reads the applies_to argument: everywhere, or a kind and its
 // items in backticks. Items written without backticks are taken as if
 // they had them: for paths, separated by commas or spaces; for commands
-// and tasks, by commas. Nothing means everywhere.
+// and tasks, by commas. Nothing means everywhere. A command item must be
+// one simple command, or a regular expression, or it would match nothing.
 func parseScope(s string) (ledger.Scope, error) {
+	sc, err := parseItems(s)
+	if err != nil || sc.Kind != ledger.Commands {
+		return sc, err
+	}
+	for i, it := range sc.Items {
+		if !scope.OneCommand(it) {
+			return ledger.Scope{}, &ledger.FieldError{Field: "applies to", Err: fmt.Errorf(
+				"has item %d of %d, which matches no command: an item is one simple command, its words as the shell reads them, "+
+					"with no &&, |, ;, quotes or redirection, since each simple command of a line is matched alone; "+
+					"give each command as its own item, such as `npm test` for cd app && npm test", i+1, len(sc.Items))}
+		}
+	}
+	return sc, nil
+}
+
+func parseItems(s string) (ledger.Scope, error) {
 	s = oneLine(s)
 	if s == "" {
 		return ledger.Scope{}, nil
 	}
 	word, rest, _ := strings.Cut(s, " ")
 	word = strings.ToLower(word)
-	scope, err := ledger.ParseScope(strings.TrimSpace(word + " " + rest))
+	sc, err := ledger.ParseScope(strings.TrimSpace(word + " " + rest))
 	if err == nil || strings.Contains(rest, "`") {
-		return scope, err
+		return sc, err
 	}
 	var items []string
 	switch ledger.ScopeKind(word) {
@@ -151,7 +189,7 @@ func parseScope(s string) (ledger.Scope, error) {
 		}
 	}
 	if len(items) == 0 {
-		return scope, err
+		return sc, err
 	}
 	return ledger.ParseScope(word + " `" + strings.Join(items, "`, `") + "`")
 }

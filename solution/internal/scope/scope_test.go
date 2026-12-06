@@ -128,6 +128,33 @@ func TestMatchCommand(t *testing.T) {
 // TestMatchPathBudget: globs built to make a matcher that tries every way
 // of splitting a path take long are matched in time that grows with the
 // glob and the path, not exponentially.
+// TestOneCommand: a pattern that is one simple command, or a regular
+// expression, can match; a command line cannot.
+func TestOneCommand(t *testing.T) {
+	for pattern, want := range map[string]bool{
+		"npm test":                 true,
+		"git push --force*":        true,
+		"/usr/bin/npm install":     true,
+		"FOO=1 make deploy":        false,
+		"git commit -m \"wip\"":    false,
+		"make > build.log":         false,
+		"/npm (test|ci) && x/":     true,
+		"cd app && npm test":       false,
+		"npm test | tee log":       false,
+		"npm ci; npm test":         false,
+		"(npm test)":               false,
+		"npm run $TASK":            true,
+		";":                        false,
+		"":                         false,
+		"make deploy || true":      false,
+		"npm test && npm run lint": false,
+	} {
+		if got := scope.OneCommand(pattern); got != want {
+			t.Errorf("OneCommand(%q) = %v, want %v", pattern, got, want)
+		}
+	}
+}
+
 func TestMatchPathBudget(t *testing.T) {
 	glob := strings.Repeat("**/", 50) + "z"
 	path := strings.Repeat("a/", 200) + "b"

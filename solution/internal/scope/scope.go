@@ -105,6 +105,24 @@ func MatchCommand(pattern, line string) bool {
 	return SplitLine(line).Matches(pattern)
 }
 
+// OneCommand reports whether pattern is a regular expression, or one
+// simple command whose words are the pattern's words as shellcmd reads
+// them. Only such a pattern can match: one with &&, |, ;, a subshell, a
+// quote, a redirection or a variable set before the command never does,
+// since each simple command of a line is matched alone, by its words.
+func OneCommand(pattern string) bool {
+	if _, ok := regexpForm(pattern); ok {
+		return true
+	}
+	var cmds []shellcmd.Command
+	for cmd := range shellcmd.Split(pattern) {
+		if len(cmd.Args) > 0 {
+			cmds = append(cmds, cmd)
+		}
+	}
+	return len(cmds) == 1 && slices.EqualFunc(cmds[0].Args, strings.Fields(pattern), func(w shellcmd.Word, f string) bool { return w.Text == f })
+}
+
 // Line is a shell command line split into its simple commands, so that
 // many patterns can be matched against it with one split.
 type Line struct {

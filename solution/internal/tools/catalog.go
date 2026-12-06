@@ -48,7 +48,7 @@ var catalog = []Tool{
 		InputSchema: `{
 			"type": "object",
 			"properties": {
-				"kind": {"type": "string", "enum": ["decision", "rule", "lesson"], "description": "decision: a choice that was made; rule: something to always or never do; lesson: what a failure taught."},
+				"kind": {"type": "string", "enum": ["decision", "rule", "lesson"], "description": "decision: a choice that was made; rule: something to always or never do; lesson: what a failure or a correction taught, such as which command to run, applying to the commands that were wrong."},
 				"statement": {"type": "string", "description": "The learning in one sentence."},
 				"why": {"type": "string", "description": "The reason behind it, from what was said."},
 				"said_by": {"type": "string", "description": "Who made the decision or stated the rule, by name. When the person says they agreed or decided it with others, name them all, such as Ana and Sam. Leave it out when the person speaks only for themselves, and the git user is used. Names only, never an email address."},
