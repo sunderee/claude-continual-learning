@@ -24,14 +24,12 @@ const (
 	sessionTimeout = 5 * time.Minute
 )
 
-// serverName is how Claude Code names the plugin's tool server.
-const serverName = "plugin:continual-learning:learnings"
-
 // Set up once by TestMain.
 var (
 	claudePath  string
 	programPath string              // the program built from this module
 	plugins     = map[bool]string{} // a copy of the plugin, by whether it has its hooks
+	cacheFile   string              // where Claude Code lists the tool servers it skips
 )
 
 // TestMain builds the program and the plugin once, runs the scenarios and
@@ -47,6 +45,10 @@ func runMain(m *testing.M) int {
 		return 1
 	}
 	if err := checkTempDir(); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e:", err)
+		return 1
+	}
+	if cacheFile, err = authCache(); err != nil {
 		fmt.Fprintln(os.Stderr, "e2e:", err)
 		return 1
 	}
@@ -84,6 +86,11 @@ func runMain(m *testing.M) int {
 	code := m.Run()
 	if inline != "" {
 		_ = os.Remove(inline)
+	}
+	// Else the person's own sessions would skip the plugin's tool server.
+	if err := forgetServer(cacheFile); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e: the plugin's tool server may be skipped for 15 minutes:", err)
+		code = 1
 	}
 	printRates(os.Stdout)
 	return code
@@ -217,6 +224,12 @@ func (r *run) session(prompt string) *report {
 	debugLog := base + ".debug.log"
 	if err := os.WriteFile(base+".prompt.txt", []byte(prompt+"\n"), 0o600); err != nil {
 		r.fatalf("%v", err)
+	}
+
+	// A session before this one, here or elsewhere, may have left the
+	// server in the list of those Claude Code skips.
+	if err := forgetServer(cacheFile); err != nil {
+		r.fatalf("session %d: %v", r.sessions, err)
 	}
 
 	ctx, cancel := context.WithTimeout(r.t.Context(), sessionTimeout)

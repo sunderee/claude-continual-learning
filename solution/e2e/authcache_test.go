@@ -39,10 +39,10 @@ func TestForgetServer(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "mcp-needs-auth-cache.json")
-			if err := os.WriteFile(file, []byte(tt.in), 0o640); err != nil {
+			if err := os.WriteFile(file, []byte(tt.in), 0o400); err != nil {
 				t.Fatal(err)
 			}
-			if err := forgetServer(file, serverName); err != nil {
+			if err := forgetServer(file); err != nil {
 				t.Fatal(err)
 			}
 			data, err := os.ReadFile(file)
@@ -73,8 +73,8 @@ func TestForgetServer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if info.Mode().Perm() != 0o640 {
-				t.Errorf("mode %v, want %v", info.Mode().Perm(), os.FileMode(0o640))
+			if info.Mode().Perm() != 0o400 {
+				t.Errorf("mode %v, want %v", info.Mode().Perm(), os.FileMode(0o400))
 			}
 			entries, err := os.ReadDir(filepath.Dir(file))
 			if err != nil {
@@ -118,7 +118,7 @@ func TestForgetServerLeavesAlone(t *testing.T) {
 			if err := os.Chtimes(file, past, past); err != nil {
 				t.Fatal(err)
 			}
-			err := forgetServer(file, serverName)
+			err := forgetServer(file)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("error %v, want one: %t", err, tt.wantErr)
 			}
@@ -145,19 +145,19 @@ func TestForgetServerLeavesAlone(t *testing.T) {
 func TestForgetServerWithoutAFile(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "mcp-needs-auth-cache.json")
-	if err := forgetServer(file, serverName); err != nil {
+	if err := forgetServer(file); err != nil {
 		t.Errorf("missing file: %v", err)
 	}
 	if _, err := os.Lstat(file); !os.IsNotExist(err) {
 		t.Errorf("the file was created: %v", err)
 	}
-	if err := forgetServer(filepath.Join(dir, "missing", "mcp-needs-auth-cache.json"), serverName); err != nil {
+	if err := forgetServer(filepath.Join(dir, "missing", "mcp-needs-auth-cache.json")); err != nil {
 		t.Errorf("missing folder: %v", err)
 	}
 	if err := os.Mkdir(file, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := forgetServer(file, serverName); err == nil {
+	if err := forgetServer(file); err == nil {
 		t.Error("a folder in place of the file gave no error")
 	}
 }
