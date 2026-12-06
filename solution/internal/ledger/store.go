@@ -9,7 +9,9 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"time"
 
+	"github.com/sunderee/claude-continual-learning/solution/internal/gitx"
 	"github.com/sunderee/claude-continual-learning/solution/internal/scrub"
 	"github.com/sunderee/claude-continual-learning/solution/internal/state"
 )
@@ -73,6 +75,10 @@ var beforeRename = func() {}
 // rename. A reader sees the old file or the new one, never part of either.
 // A LEARNINGS.md that is a symbolic link is refused wherever it points.
 //
+// A new learning is recorded by git's user.name, made safe, and dated by
+// the program's clock, whatever the caller gives for either. It is said
+// by the person the caller names, or else by the recorder.
+//
 // Render validates every learning and writes each list in the order of
 // Ledger.Entries, and Parse gives the active learnings first. So a change
 // appends a new learning to Entries, and ends a learning where it stands,
@@ -82,13 +88,23 @@ type Store struct {
 	environ []string
 	folder  *state.Folder
 	rand    io.Reader
+	// gitUser asks git for user.name, and now reads the clock.
+	gitUser func(context.Context) (string, error)
+	now     func() time.Time
 }
 
 // NewStore returns the store of the project whose root folder is project,
 // an absolute path. environ, as NAME=value, is the environment the secret
-// check takes values from.
+// check takes values from, and git's, which nil makes the program's own.
 func NewStore(project string, environ []string) *Store {
-	return &Store{project: project, environ: environ, folder: state.NewFolder(project, environ, nil), rand: rand.Reader}
+	return &Store{
+		project: project,
+		environ: environ,
+		folder:  state.NewFolder(project, environ, nil),
+		rand:    rand.Reader,
+		gitUser: func(ctx context.Context) (string, error) { return gitx.UserName(ctx, project, environ) },
+		now:     time.Now,
+	}
 }
 
 // Read returns what LEARNINGS.md holds, and an empty ledger if there is no
@@ -107,17 +123,22 @@ func (s *Store) Read() (*Ledger, error) {
 
 // Add records e as a new learning at the end of the active list, under an
 // id drawn at random that no learning in the file has, and returns the id.
-// e has no id and has not ended.
+// e has no id and has not ended. Who recorded it and when are filled in,
+// and e.SaidBy if it is "", as Store says.
 func (s *Store) Add(ctx context.Context, e Entry) (string, error) {
 	if err := checkNew(&e); err != nil {
 		return "", err
 	}
-	err := s.change(ctx, func(l *Ledger) ([]string, error) {
+	given, err := s.stamp(ctx, &e)
+	if err != nil {
+		return "", err
+	}
+	err = s.change(ctx, func(l *Ledger) ([]string, error) {
 		if err := s.assignID(l, &e); err != nil {
 			return nil, err
 		}
 		l.Entries = append(l.Entries, e)
-		return e.texts(), nil
+		return append(e.texts(), given...), nil
 	})
 	if err != nil {
 		return "", err
@@ -143,13 +164,17 @@ func (s *Store) End(ctx context.Context, id string, ended Ended) error {
 
 // Supersede records e as a new learning in the place of the active
 // learning old, and moves old to the top of the ended list, ended on e's
-// date as superseded by e. e has no id and has not ended: its id is drawn
-// as Add draws one, and returned.
+// date as superseded by e. e is new as for Add: its id is drawn, and who
+// recorded it and when are filled in, as Add does.
 func (s *Store) Supersede(ctx context.Context, old string, e Entry) (string, error) {
 	if err := checkNew(&e); err != nil {
 		return "", err
 	}
-	err := s.change(ctx, func(l *Ledger) ([]string, error) {
+	given, err := s.stamp(ctx, &e)
+	if err != nil {
+		return "", err
+	}
+	err = s.change(ctx, func(l *Ledger) ([]string, error) {
 		i, err := find(l, old)
 		if err != nil {
 			return nil, err
@@ -159,7 +184,7 @@ func (s *Store) Supersede(ctx context.Context, old string, e Entry) (string, err
 		}
 		l.Entries[i].Ended = Ended{On: e.On, Reason: "superseded by " + e.ID}
 		l.Entries = slices.Insert(l.Entries, i+1, e)
-		return e.texts(), nil
+		return append(e.texts(), given...), nil
 	})
 	if err != nil {
 		return "", err

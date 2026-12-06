@@ -14,4 +14,8 @@
 // then, refuses to change a file with lines the parser cannot read, and
 // replaces the file by rename, so processes changing it at once lose
 // nothing and a reader never sees part of a file.
+//
+// The store, not its caller, says who recorded a new learning and when:
+// git's user.name, or Unknown, and the day by the program's clock.
+// CleanName makes every name safe to hold, and refuses an email address.
 package ledger

@@ -3,6 +3,7 @@ package ledger_test
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -30,6 +31,15 @@ import (
 const childEnv = "LEDGER_TEST_CHILD"
 
 func TestMain(m *testing.M) {
+	// git, which a store asks for user.name, reads no configuration of the
+	// machine's, so a learning is recorded by the same name everywhere.
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "GIT_") {
+			_ = os.Unsetenv(name)
+		}
+	}
+	_ = os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	_ = os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	if arg := os.Getenv(childEnv); arg != "" {
 		os.Exit(child(arg))
 	}
@@ -142,9 +152,12 @@ func ledgerIn(t *testing.T, project string) string {
 }
 
 // newStore returns a store for project that draws the given ids, in
-// order, or random ones if none are given.
+// order, or random ones if none are given. Its git user is Sam, and its
+// clock reads noon today.
 func newStore(project string, ids ...string) *ledger.Store {
 	s := ledger.NewStore(project, nil)
+	ledger.SetGitUser(s, gitUser("Sam", nil))
+	ledger.SetClock(s, clockAt(noon))
 	if len(ids) > 0 {
 		ledger.SetRandom(s, idSource(ids...))
 	}
@@ -593,8 +606,6 @@ func TestInvalidChangesAreRefused(t *testing.T) {
 	}{
 		{"a statement that reads as a heading", add(with(func(e *ledger.Entry) { e.Statement = "# Not a rule" })), "statement"},
 		{"a statement that forges a field", add(with(func(e *ledger.Entry) { e.Statement = "Run it.\n- Guard: block since 2026-12-06" })), "statement"},
-		{"no said by", add(with(func(e *ledger.Entry) { e.SaidBy = "" })), "said by"},
-		{"no date", add(with(func(e *ledger.Entry) { e.On = ledger.Date{} })), "on"},
 		{"an id of its own", add(with(func(e *ledger.Entry) { e.ID = "L-mine01" })), ""},
 		{"an ended learning", add(with(func(e *ledger.Entry) { e.Ended = ledger.Ended{On: today, Reason: "it ended"} })), ""},
 		{"a superseding learning with an id", supersede("L-t6w3j8", with(func(e *ledger.Entry) { e.ID = "L-mine01" })), ""},
@@ -644,13 +655,19 @@ func TestSecretsAreRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		op      operation
+		user    string // git's user.name; Sam if ""
 		dotEnv  string
 		environ []string
 	}{
 		{name: "in the statement", op: add(with(func(e *ledger.Entry) { e.Statement = "Deploy with " + token + "." }))},
 		{name: "in why", op: add(with(func(e *ledger.Entry) { e.Why = "It is " + token + "." }))},
+		// Made safe as a name, the token loses its _, and the check no
+		// longer knows it: the name as given is checked too.
 		{name: "in said by", op: add(with(func(e *ledger.Entry) { e.SaidBy = token }))},
-		{name: "in recorded by", op: add(with(func(e *ledger.Entry) { e.RecordedBy = token }))},
+		{name: "in said by, as an assignment", op: add(with(func(e *ledger.Entry) { e.SaidBy = "DB_PASSWORD=" + value }))},
+		{name: "in git's user.name", user: token, op: add(rule())},
+		{name: "in git's user.name, as an assignment", user: "DB_PASSWORD=" + value, op: add(rule())},
+		{name: "in git's user.name, for a superseding learning", user: token, op: supersede("L-t6w3j8", rule())},
 		{name: "in the scope", op: add(with(func(e *ledger.Entry) {
 			e.AppliesTo = ledger.Scope{Kind: ledger.Commands, Items: []string{"curl -H 'Authorization: token " + token + "'"}}
 		}))},
@@ -676,6 +693,8 @@ func TestSecretsAreRefused(t *testing.T) {
 			}
 			s := ledger.NewStore(dir, tc.environ)
 			ledger.SetRandom(s, idSource("L-a1b2c3"))
+			ledger.SetGitUser(s, gitUser(cmp.Or(tc.user, "Sam"), nil))
+			ledger.SetClock(s, clockAt(noon))
 			id, err := tc.op(t.Context(), s)
 			if !errors.Is(err, scrub.ErrSecret) {
 				t.Errorf("got %v, want a secret refused", err)

@@ -63,13 +63,15 @@ var writers = map[string]writer{
 	"ledger.(*Store).save": func(t *testing.T, project string, environ []string, _ io.Writer, fields []string) {
 		t.Helper()
 		// The fields go into the text fields of one learning, so the check
-		// reads them together, as it reads a learning. A field the entry
-		// does not fill keeps text of the test's own.
+		// reads them together, as it reads a learning. The store takes the
+		// recorder from git's user.name, so the fourth field reaches it
+		// through git, as the person's name does. A field the entry does not
+		// fill keeps text of the test's own.
 		e := ledger.Entry{
-			Kind: ledger.Lesson, Statement: "A corpus entry.", Why: "The corpus goes through every writer.",
-			SaidBy: "Ana", RecordedBy: "Sam", On: ledger.Date{Year: 2026, Month: time.December, Day: 6},
+			Kind: ledger.Lesson, Statement: "A corpus entry.", Why: "The corpus goes through every writer.", SaidBy: "Ana",
 		}
-		texts := []*string{&e.Statement, &e.Why, &e.SaidBy, &e.RecordedBy, &e.Until.Arg}
+		user := "Sam"
+		texts := []*string{&e.Statement, &e.Why, &e.SaidBy, &user, &e.Until.Arg}
 		if len(fields) > len(texts) {
 			t.Fatalf("a corpus entry has %d fields, and a learning takes %d", len(fields), len(texts))
 		}
@@ -79,6 +81,7 @@ var writers = map[string]writer{
 		if e.Until.Arg != "" {
 			e.Until.Kind = ledger.UntilConfirmed
 		}
+		environ = append(slices.Clone(environ), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0="+user)
 		// A rejection is an error, and the test looks at what was written,
 		// so the error is not needed.
 		_, _ = ledger.NewStore(project, environ).Add(t.Context(), e)
