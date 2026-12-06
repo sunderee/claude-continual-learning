@@ -59,6 +59,7 @@ func TestHasCue(t *testing.T) {
 		// "No" that opens a sentence is a correction only before a mark
 		// that ends a clause.
 		{"No tests fail on main.", false},
+		{"No idea what broke, take a look.", false},
 		// Fenced code is not the person's words.
 		{"Explain this code:\n```\n// never call this twice\nif always { run() }\n```", false},
 		// A question mark ends the question, whatever the words before it.
