@@ -131,6 +131,30 @@ func TestRefs(t *testing.T) {
 	}
 }
 
+func TestIgnored(t *testing.T) {
+	dir, env, _, _ := repo(t)
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".env\n*.local.md\nbuild/\ncafé/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := gitx.Ignored(t.Context(), dir, env, []string{".env", "notes.local.md", "build/out.js", "café/menu.md", "src/a.ts", "-x", "--all", "$(touch pwned)"})
+	want := map[string]bool{".env": true, "notes.local.md": true, "build/out.js": true, "café/menu.md": true}
+	if err != nil || !maps.Equal(got, want) {
+		t.Errorf("Ignored = %v, %v; want %v", got, err, want)
+	}
+	if got, err := gitx.Ignored(t.Context(), dir, env, []string{"src/a.ts"}); err != nil || len(got) != 0 {
+		t.Errorf("Ignored of nothing ignored = %v, %v", got, err)
+	}
+	if got, err := gitx.Ignored(t.Context(), dir, env, nil); err != nil || len(got) != 0 {
+		t.Errorf("Ignored of no paths = %v, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pwned")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a path ran a command: %v", err)
+	}
+	if _, err := gitx.Ignored(t.Context(), t.TempDir(), env, []string{".env"}); err == nil {
+		t.Error("Ignored outside a repository gave no error")
+	}
+}
+
 func TestHasTag(t *testing.T) {
 	dir, env, _, _ := repo(t)
 	gittest.Run(t, dir, env, "tag", "v1.2.0")

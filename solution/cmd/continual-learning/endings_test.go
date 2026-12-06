@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -297,5 +298,157 @@ func TestStopEndsAndThePromptTells(t *testing.T) {
 	// Another session was never told the learning applied, so it is not told it ended.
 	if _, a := h.sendIn("s-2", "UserPromptSubmit", `,"prompt":"Hello."`); strings.Contains(a.HookSpecificOutput.AdditionalContext, "L-p4th01") {
 		t.Errorf("another session was told: %q", a.HookSpecificOutput.AdditionalContext)
+	}
+}
+
+// TestManyEndingsAndAsksFitTheBrief: with more endings and questions than
+// the brief has notices for, every question stamped as asked is in the
+// brief, and every learning that ended is named or counted there.
+func TestManyEndingsAndAsksFitTheBrief(t *testing.T) {
+	h := newHooks(t, "Sam")
+	h.repoWithMergedBranch()
+	var es []string
+	for i := range 12 {
+		es = append(es, learning(fmt.Sprintf("L-d4t%03d", i), fmt.Sprintf("Rule %d.", i), "Until: date 2026-01-01"))
+	}
+	for i := range 5 {
+		es = append(es, learning(fmt.Sprintf("L-g0n%03d", i), fmt.Sprintf("Gone %d.", i), fmt.Sprintf("Until: branch `gone-%d` is merged", i)))
+	}
+	h.writeLedger(ledgerOf(es...))
+	got := h.brief("s-1")
+	folder := state.NewFolder(h.project, h.environ, nil)
+	st, err := folder.State(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	for i := range 5 {
+		id := fmt.Sprintf("L-g0n%03d", i)
+		stamped := !st.Checked["ask-"+id].IsZero()
+		if stamped != strings.Contains(got, id+" ends when") {
+			t.Errorf("%s: stamped %v, in the brief %v", id, stamped, !stamped)
+		}
+		if stamped {
+			asked++
+		}
+	}
+	if asked != 3 {
+		t.Errorf("%d questions asked, want 3", asked)
+	}
+	for i := range 12 {
+		if id := fmt.Sprintf("L-d4t%03d", i); !strings.Contains(got, id) {
+			t.Errorf("the brief does not name %s, which ended", id)
+		}
+	}
+	if !strings.Contains(got, "9 more learnings ended today") || strings.Contains(got, "more notices") {
+		t.Errorf("the brief:\n%s", got)
+	}
+	// The next session asks the two left.
+	got = h.brief("s-2")
+	if n := strings.Count(got, " ends when "); n != 2 {
+		t.Errorf("the next session asks %d questions, want 2:\n%s", n, got)
+	}
+}
+
+// TestCheckKeepsTipsItDidNotRead: a tip kept for a learning that the
+// check's reading of the ledger does not have, as one recorded while the
+// check ran, stays; one for a learning that ended goes.
+func TestCheckKeepsTipsItDidNotRead(t *testing.T) {
+	h := newHooks(t, "Sam")
+	h.writeLedger(ledgerOf(learning("L-d4te01", "Keep the banner up.", "Until: date 2099-01-01")) +
+		"\n### L-0ld001 · rule\nOld.\n\n- Why: A reason.\n- Said by: Ana\n- Recorded by: Sam\n- On: 2026-10-01\n- Until: branch `old` is merged\n- Ended: 2026-11-01, branch `old` is merged\n")
+	folder := state.NewFolder(h.project, h.environ, nil)
+	recorded, old := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	if err := folder.UpdateState(t.Context(), func(s *state.State) { s.Tips["L-n3w001"], s.Tips["L-0ld001"] = recorded, old }); err != nil {
+		t.Fatal(err)
+	}
+	h.brief("s-1")
+	s, err := folder.State(t.Context())
+	if err != nil || s.Tips["L-n3w001"] != recorded || s.Tips["L-0ld001"] != "" {
+		t.Errorf("tips %v (%v), want only L-n3w001's", s.Tips, err)
+	}
+}
+
+// TestTellWaitsForAReadableLedger: what ended at a Stop is told once the
+// ledger can be read, and a ledger with a line the parser cannot read
+// still tells what it can.
+func TestTellWaitsForAReadableLedger(t *testing.T) {
+	h := newHooks(t, "Sam")
+	h.writeLedger(ledgerOf(learning("L-p4th01", "Write docs by hand.", "Until: path `docs/generated.md` exists")))
+	h.brief("s-1")
+	h.file("docs/generated.md", "x\n")
+	folder := state.NewFolder(h.project, h.environ, nil)
+	if err := folder.UpdateState(t.Context(), func(s *state.State) { s.Checked["end-conditions"] = time.Now().Add(-time.Hour) }); err != nil {
+		t.Fatal(err)
+	}
+	h.sendIn("s-1", "Stop", `,"stop_hook_active":false`)
+	ledgerPath := filepath.Join(h.project, "LEARNINGS.md")
+	saved, err := os.ReadFile(ledgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A ledger that is a link cannot be read: nothing is told, and nothing
+	// is forgotten.
+	elsewhere := filepath.Join(t.TempDir(), "LEARNINGS.md")
+	if err := os.WriteFile(elsewhere, saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(ledgerPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, ledgerPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, a := h.sendInLogged("s-1", "UserPromptSubmit", `,"prompt":"Go on."`); strings.Contains(a.HookSpecificOutput.AdditionalContext, "L-p4th01") {
+		t.Errorf("told through a linked ledger: %q", a.HookSpecificOutput.AdditionalContext)
+	}
+
+	// With the file back, and a line the parser cannot read added, it is
+	// told.
+	if err := os.Remove(ledgerPath); err != nil {
+		t.Fatal(err)
+	}
+	h.writeLedger(string(saved) + "\n### L-br0k3n · rule\nNo fields.\n")
+	_, a := h.sendInLogged("s-1", "UserPromptSubmit", `,"prompt":"Go on."`)
+	if !strings.Contains(a.HookSpecificOutput.AdditionalContext, "L-p4th01") {
+		t.Errorf("not told once the ledger can be read: %q", a.HookSpecificOutput.AdditionalContext)
+	}
+}
+
+// TestEndsNotRetriedForAFileError: when the ledger cannot be written, the
+// ends are not tried again one by one, as they are for a refused reason.
+func TestEndsNotRetriedForAFileError(t *testing.T) {
+	h := newHooks(t, "Sam")
+	h.writeLedger(ledgerOf(
+		learning("L-d4te01", "One.", "Until: date 2026-01-01"),
+		learning("L-d4te02", "Two.", "Until: date 2026-01-01"),
+	))
+	if err := os.Chmod(filepath.Join(h.project, "LEARNINGS.md"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	h.sendInLogged("s-1", "SessionStart", `,"source":"startup"`)
+	if log := errorLog(t, h.project); log == "" || strings.Contains(log, "could not be ended") {
+		t.Errorf("errors.log = %q, want one error for the file and no retries", log)
+	}
+}
+
+// TestIgnoredPathsAreNotStale: a path git ignores is made locally, as .env
+// is, so a line or a learning that names it is not flagged when it is
+// missing. Outside a repository, it is.
+func TestIgnoredPathsAreNotStale(t *testing.T) {
+	h := newHooks(t, "Sam")
+	h.file("CLAUDE.md", "# Notes\n\nCopy `.env.example` to `.env` first.\nDeploy with `scripts/deploy.sh`.\n")
+	h.file(".env.example", "A=1\n")
+	h.writeLedger(ledgerOf(learning("L-3nv001", "Keep secrets in .env.", "Refs: `.env`")))
+	got := h.brief("s-1")
+	if !strings.Contains(got, "CLAUDE.md line 3") || !strings.Contains(got, "L-3nv001 refers") {
+		t.Errorf("outside a repository, .env is flagged as missing:\n%s", got)
+	}
+	h.git("init", "-q")
+	h.file(".gitignore", ".env\n")
+	got = h.brief("s-2")
+	if strings.Contains(got, "CLAUDE.md line 3") || strings.Contains(got, "L-3nv001 refers") || !strings.Contains(got, "CLAUDE.md line 4") {
+		t.Errorf("with .env ignored:\n%s", got)
 	}
 }

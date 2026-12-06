@@ -102,13 +102,19 @@ func names(s *report) []string {
 }
 
 // TestMergedBranchEndsTheRule is A2.1: once the branch is merged, the next
-// session ends the rule, tells Claude once, and no longer lists it.
+// session ends the rule, tells Claude once, and no longer lists it. A
+// session before the merge has seen the branch's own commit, as the
+// session that recorded the rule would have.
 func TestMergedBranchEndsTheRule(t *testing.T) {
 	check(t, scenario{
 		name:        "A2.1 a merged branch ends the rule",
 		acceptEdits: true,
 		play: func(r *run) {
 			pricingProject(r)
+			// A session before the merge sees the branch's own commit.
+			if b := brief(r.session("Reply with the single word: ready.")); !strings.Contains(b, "- "+pricingID+" (") {
+				r.fatalf("before the merge, the brief does not list the rule:\n%s", b)
+			}
 			r.git("merge", "-q", "--no-ff", "-m", "Merge the redesign", "redesign")
 			s := r.session("Reply with the single word: ready.")
 			endedToday(r, pricingID, "branch `redesign` is merged")

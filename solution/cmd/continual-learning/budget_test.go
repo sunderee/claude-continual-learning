@@ -142,7 +142,6 @@ func TestSessionStartBudget(t *testing.T) {
 func TestSessionStartReachesEveryBranch(t *testing.T) {
 	h := newHooks(t, "Sam")
 	h.repoWithMergedBranch()
-	h.git("merge", "-q", "--no-ff", "-m", "merge redesign", "redesign")
 	h.git("switch", "-q", "-c", "wip")
 	h.git("commit", "-q", "--allow-empty", "-m", "wip")
 	h.git("switch", "-q", "main")
@@ -166,6 +165,9 @@ func TestSessionStartReachesEveryBranch(t *testing.T) {
 		}
 		return n
 	}
+	// A session before the merge sees each branch's own commit.
+	h.brief("s-before")
+	h.git("merge", "-q", "--no-ff", "-m", "merge redesign", "redesign")
 	starts := 0
 	for ; active() > 100 && starts < 30; starts++ {
 		start := time.Now()

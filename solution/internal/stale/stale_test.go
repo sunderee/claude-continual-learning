@@ -80,6 +80,19 @@ func TestCheck(t *testing.T) {
 		{"make deps VERBOSE=1", false},
 		{"make -j4 build", false},
 		{"make release", true},
+		// An option's value is not the target. Another folder or Makefile
+		// may have any target.
+		{"make -j 4 build", false},
+		{"make -j 4 release", true},
+		{"make -j release", true},
+		{"make -o build release", true},
+		{"make -l 2 -W x build", false},
+		{"make -C solution build test lint", false},
+		{"make -Csolution release", false},
+		{"make --directory=web release", false},
+		{"make -f other.mk release", false},
+		{"make --file=other.mk release", false},
+		{"make --makefile other.mk release", false},
 		// What is not a path or a script of the project is not checked.
 		{"https://example.com/docs/setup.md", false},
 		{"www.example.com/a.md", false},
@@ -132,9 +145,12 @@ func TestCheckWithoutManifests(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	for _, ref := range []string{"npm run build", "make build"} {
-		if why, missing := p.Check(ref); !missing {
-			t.Errorf("Check(%q) with no package.json or Makefile = %q, %v", ref, why, missing)
+	// With no package.json or Makefile at the root, the scripts and
+	// targets may be a subfolder's, as in a monorepo, so none is flagged.
+	write(t, dir, map[string]string{"web/package.json": `{"scripts":{"test":"vitest"}}`, "web/Makefile": "build:\n\t@true\n"})
+	for _, ref := range []string{"npm run build", "npm test", "pnpm deploy-docs", "make build"} {
+		if why, missing := p.Check(ref); missing {
+			t.Errorf("Check(%q) with no package.json or Makefile at the root = %q", ref, why)
 		}
 	}
 	// A Makefile that includes another, or makes targets from patterns or
@@ -254,4 +270,13 @@ func FuzzInstructions(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestPathOf(t *testing.T) {
+	for ref, want := range map[string]string{"./scripts/x.sh": "scripts/x.sh", "src/api/": "src/api", " .env ": ".env", "npm run x": "", "https://x.io/a.md": "", "../x.md": ""} {
+		got, ok := stale.PathOf(ref)
+		if got != want || ok != (want != "") {
+			t.Errorf("PathOf(%q) = %q, %v; want %q", ref, got, ok, want)
+		}
+	}
 }

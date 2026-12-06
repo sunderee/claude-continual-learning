@@ -61,7 +61,16 @@ func (p *project) write(name, content string) {
 }
 
 func (p *project) checker(tips map[string]string) *until.Checker {
-	return until.New(p.dir, p.env, noon, tips)
+	return newChecker(p.dir, p.env, noon, tips)
+}
+
+// newChecker is until.New with a minute for git, so that what a check
+// answers does not depend on how busy the machine is. The tests of the
+// budget itself use ExpireGit, or until.New.
+func newChecker(dir string, env []string, now time.Time, tips map[string]string) *until.Checker {
+	c := until.New(dir, env, now, tips)
+	until.SetBudget(c, time.Minute)
+	return c
 }
 
 func entry(id string, u ledger.Until) ledger.Entry {
@@ -92,7 +101,7 @@ func TestDate(t *testing.T) {
 		// 23:30 on the 6th west of UTC is the 6th, though UTC reads the 7th.
 		{time.Date(2026, time.December, 6, 23, 30, 0, 0, time.FixedZone("UTC-8", -8*60*60)), ledger.Date{Year: 2026, Month: time.December, Day: 7}, until.NotMet},
 	} {
-		c := until.New(p.dir, p.env, tc.clock, nil)
+		c := newChecker(p.dir, p.env, tc.clock, nil)
 		r := check(t, c, ledger.Until{Kind: ledger.UntilDate, Date: tc.day})
 		if r.Answer != tc.want {
 			t.Errorf("date %s at %s: %v, want %v", tc.day, tc.clock, r.Answer, tc.want)
@@ -114,23 +123,27 @@ func TestBranch(t *testing.T) {
 		t.Errorf("the branch's tip was not kept: %v", tips)
 	}
 	// A branch at main's own commit has nothing of its own to merge yet.
-	if r := check(t, c, branch("fresh")); r.Answer != until.NotMet {
+	if r := c.Check(t.Context(), entry("L-fresh1", branch("fresh"))); r.Answer != until.NotMet {
 		t.Errorf("a branch at main's commit: %+v", r)
 	}
 	p.git("merge", "-q", "--no-ff", "-m", "merge", "redesign")
-	r := until.New(p.dir, p.env, noon, tips).Check(t.Context(), entry("L-abc123", branch("redesign")))
+	r := newChecker(p.dir, p.env, noon, tips).Check(t.Context(), entry("L-abc123", branch("redesign")))
 	if r.Answer != until.Met || r.Why != "branch `redesign` is merged" {
 		t.Errorf("after the merge: %+v", r)
 	}
 	// Merged and then deleted: the kept tip tells.
 	p.git("branch", "-q", "-D", "redesign")
-	if r := until.New(p.dir, p.env, noon, tips).Check(t.Context(), entry("L-abc123", branch("redesign"))); r.Answer != until.Met {
+	if r := newChecker(p.dir, p.env, noon, tips).Check(t.Context(), entry("L-abc123", branch("redesign"))); r.Answer != until.Met {
 		t.Errorf("merged and deleted, with the tip kept: %+v", r)
 	}
 }
 
 func TestBranchOnTheRemote(t *testing.T) {
 	p := newProject(t)
+	tips := map[string]string{}
+	if r := check(t, p.checker(tips), branch("redesign")); r.Answer != until.NotMet {
+		t.Fatal(r)
+	}
 	// origin/HEAD names trunk, which has the merge; the local main does not.
 	p.git("switch", "-q", "-c", "trunk")
 	p.git("merge", "-q", "--no-ff", "-m", "merge", "redesign")
@@ -138,14 +151,25 @@ func TestBranchOnTheRemote(t *testing.T) {
 	p.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
 	p.git("switch", "-q", "main")
 	p.git("branch", "-q", "-D", "trunk")
-	if r := check(t, p.checker(map[string]string{}), branch("redesign")); r.Answer != until.Met {
+	if r := check(t, p.checker(tips), branch("redesign")); r.Answer != until.Met {
 		t.Errorf("merged into the remote's default branch: %+v", r)
 	}
 	// A branch that is only on the remote is found there.
-	p.git("update-ref", "refs/remotes/origin/feature", "refs/heads/redesign")
-	p.git("branch", "-q", "-D", "redesign")
-	if r := check(t, p.checker(map[string]string{}), branch("feature")); r.Answer != until.Met {
-		t.Errorf("a branch only on the remote: %+v", r)
+	p.git("switch", "-q", "-c", "work")
+	p.git("commit", "-q", "--allow-empty", "-m", "remote work")
+	p.git("update-ref", "refs/remotes/origin/feature", "HEAD")
+	p.git("switch", "-q", "main")
+	p.git("branch", "-q", "-D", "work")
+	tips = map[string]string{}
+	if r := check(t, p.checker(tips), branch("feature")); r.Answer != until.NotMet || tips["L-abc123"] == "" {
+		t.Fatalf("a branch only on the remote, before its merge: %+v, tips %v", r, tips)
+	}
+	p.git("switch", "-q", "-c", "t2", "refs/remotes/origin/trunk")
+	p.git("merge", "-q", "--no-ff", "-m", "merge feature", "refs/remotes/origin/feature")
+	p.git("update-ref", "refs/remotes/origin/trunk", "HEAD")
+	p.git("switch", "-q", "main")
+	if r := check(t, p.checker(tips), branch("feature")); r.Answer != until.Met {
+		t.Errorf("a branch only on the remote, merged: %+v", r)
 	}
 }
 
@@ -168,7 +192,7 @@ func TestBranchCannotTell(t *testing.T) {
 		t.Errorf("an unknown branch: %+v, want cannot tell, and ask", r)
 	}
 	// Outside a repository there is nothing to ask about.
-	c := until.New(t.TempDir(), p.env, noon, nil)
+	c := newChecker(t.TempDir(), p.env, noon, nil)
 	if r := check(t, c, branch("redesign")); r.Answer != until.Unknown || r.Ask {
 		t.Errorf("outside a repository: %+v, want cannot tell, without asking", r)
 	}
@@ -199,7 +223,7 @@ func TestTag(t *testing.T) {
 			t.Errorf("tag %q: %+v", glob, r)
 		}
 	}
-	if r := check(t, until.New(t.TempDir(), p.env, noon, nil), u); r.Answer != until.Unknown || r.Ask {
+	if r := check(t, newChecker(t.TempDir(), p.env, noon, nil), u); r.Answer != until.Unknown || r.Ask {
 		t.Errorf("outside a repository: %+v", r)
 	}
 }
@@ -264,6 +288,7 @@ func TestCheckAllAgreesWithCheck(t *testing.T) {
 	p.git("switch", "-q", "main")
 	tips := map[string]string{}
 	p.checker(tips).Check(t.Context(), entry("L-sq0001", branch("squashed")))
+	p.checker(tips).Check(t.Context(), entry("L-000000", branch("redesign")))
 	p.git("merge", "-q", "--no-ff", "-m", "merge", "redesign")
 	p.git("merge", "-q", "--squash", "squashed")
 	p.git("commit", "-q", "-m", "squash")
@@ -299,8 +324,27 @@ func TestCheckAllAgreesWithCheck(t *testing.T) {
 // TestCheckAllManyBranches: 300 merged branches all end in one check,
 // since git is asked for them at once, not one by one.
 func TestCheckAllManyBranches(t *testing.T) {
-	p := newProject(t)
+	p, es := manyBranches(t)
+	// Seen before the merge, as a check at session start would.
+	tips := map[string]string{}
+	for i, r := range p.checker(tips).CheckAll(t.Context(), es) {
+		if r.Answer != until.NotMet {
+			t.Errorf("%s before the merge: %+v", es[i].Until.Arg, r)
+		}
+	}
 	p.git("merge", "-q", "--no-ff", "-m", "merge", "redesign")
+	for i, r := range p.checker(tips).CheckAll(t.Context(), es) {
+		if r.Answer != until.Met {
+			t.Errorf("%s: %+v", es[i].Until.Arg, r)
+		}
+	}
+}
+
+// manyBranches returns a project with 300 branches at redesign's commit,
+// and a learning that ends when each is merged.
+func manyBranches(t *testing.T) (*project, []ledger.Entry) {
+	t.Helper()
+	p := newProject(t)
 	var b strings.Builder
 	var es []ledger.Entry
 	for i := range 300 {
@@ -312,11 +356,7 @@ func TestCheckAllManyBranches(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	for i, r := range p.checker(nil).CheckAll(t.Context(), es) {
-		if r.Answer != until.Met {
-			t.Errorf("%s: %+v", es[i].Until.Arg, r)
-		}
-	}
+	return p, es
 }
 
 // TestGitBudget: once a check has spent the time it may give git, a
@@ -344,5 +384,158 @@ func TestGitBudget(t *testing.T) {
 		if got[0].Answer != until.Unknown || got[0].Ask || got[1].Answer != until.Unknown || got[2].Answer != until.Met {
 			t.Errorf("CheckAll %v, with git's time spent: %+v", all, got)
 		}
+	}
+}
+
+// TestBranchWithoutCommitsOfItsOwn: a branch counts as merged only when a
+// commit the plugin saw on it, outside the default branch, is in the
+// default branch. A branch made from the default branch, with nothing of
+// its own yet, is not merged when the default branch moves past it.
+func TestBranchWithoutCommitsOfItsOwn(t *testing.T) {
+	p := newProject(t)
+	tips := map[string]string{}
+	if r := check(t, p.checker(tips), branch("fresh")); r.Answer != until.NotMet || tips["L-abc123"] != "" {
+		t.Fatalf("a branch at main's commit: %+v, tips %v", r, tips)
+	}
+	p.git("commit", "-q", "--allow-empty", "-m", "main moves on")
+	for _, all := range []bool{false, true} {
+		c := p.checker(tips)
+		var r until.Result
+		if all {
+			r = c.CheckAll(t.Context(), []ledger.Entry{entry("L-abc123", branch("fresh"))})[0]
+		} else {
+			r = c.Check(t.Context(), entry("L-abc123", branch("fresh")))
+		}
+		if r.Answer != until.NotMet {
+			t.Errorf("CheckAll %v: main moved past a branch with nothing of its own: %+v", all, r)
+		}
+	}
+	// Deleted with nothing of its own seen: only the person can tell.
+	p.git("branch", "-q", "-D", "fresh")
+	if r := check(t, p.checker(tips), branch("fresh")); r.Answer != until.Unknown || !r.Ask {
+		t.Errorf("deleted with nothing of its own: %+v", r)
+	}
+
+	// The local main is behind origin's, and the branch is made from it.
+	q := newProject(t)
+	q.git("switch", "-q", "-c", "ahead")
+	q.git("commit", "-q", "--allow-empty", "-m", "fetched")
+	q.git("update-ref", "refs/remotes/origin/main", "HEAD")
+	q.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	q.git("switch", "-q", "main")
+	q.git("branch", "-q", "-D", "ahead")
+	q.git("branch", "new-work")
+	if r := q.checker(nil).CheckAll(t.Context(), []ledger.Entry{entry("L-abc123", branch("new-work"))})[0]; r.Answer != until.NotMet {
+		t.Errorf("a new branch from a main behind origin's: %+v", r)
+	}
+}
+
+// TestBranchMergedLater: commits the plugin did not see on the branch,
+// merged with those it saw, and a fast-forward merge both count.
+func TestBranchMergedLater(t *testing.T) {
+	p := newProject(t)
+	tips := map[string]string{}
+	check(t, p.checker(tips), branch("redesign"))
+	p.git("switch", "-q", "redesign")
+	p.git("commit", "-q", "--allow-empty", "-m", "more, not seen")
+	p.git("switch", "-q", "main")
+	p.git("merge", "-q", "--no-ff", "-m", "merge", "redesign")
+	for _, all := range []bool{false, true} {
+		c := p.checker(maps.Clone(tips))
+		var r until.Result
+		if all {
+			r = c.CheckAll(t.Context(), []ledger.Entry{entry("L-abc123", branch("redesign"))})[0]
+		} else {
+			r = c.Check(t.Context(), entry("L-abc123", branch("redesign")))
+		}
+		if r.Answer != until.Met {
+			t.Errorf("CheckAll %v: merged with commits not seen: %+v", all, r)
+		}
+	}
+
+	ff := newProject(t)
+	tips = map[string]string{}
+	check(t, ff.checker(tips), branch("redesign"))
+	ff.git("merge", "-q", "--ff-only", "redesign")
+	if r := ff.checker(tips).CheckAll(t.Context(), []ledger.Entry{entry("L-abc123", branch("redesign"))})[0]; r.Answer != until.Met {
+		t.Errorf("a fast-forward merge: %+v", r)
+	}
+}
+
+// TestOwnTip: the tip kept when a learning is recorded is the branch's
+// only when it has a commit of its own.
+// TestBranchRebased: a branch whose own commit the plugin saw, and that
+// then points into the default branch at another commit, as after a
+// squash and a reset, cannot be told merged, and Claude asks.
+func TestBranchRebased(t *testing.T) {
+	p := newProject(t)
+	tips := map[string]string{}
+	check(t, p.checker(tips), branch("redesign"))
+	p.git("commit", "-q", "--allow-empty", "-m", "the redesign, squashed")
+	p.git("branch", "-q", "-f", "redesign", "main")
+	for _, all := range []bool{false, true} {
+		c := p.checker(maps.Clone(tips))
+		var r until.Result
+		if all {
+			r = c.CheckAll(t.Context(), []ledger.Entry{entry("L-abc123", branch("redesign"))})[0]
+		} else {
+			r = c.Check(t.Context(), entry("L-abc123", branch("redesign")))
+		}
+		if r.Answer != until.Unknown || !r.Ask || !strings.Contains(r.Why, "rebase") {
+			t.Errorf("CheckAll %v: a branch moved into main at a commit not seen on it: %+v", all, r)
+		}
+	}
+}
+
+func TestOwnTip(t *testing.T) {
+	p := newProject(t)
+	for name, want := range map[string]bool{"redesign": true, "fresh": false, "main": false, "gone": false} {
+		tip, err := until.OwnTip(t.Context(), p.dir, p.env, name)
+		if err != nil || (tip != "") != want {
+			t.Errorf("OwnTip(%q) = %q, %v; want a tip %v", name, tip, err, want)
+		}
+	}
+	if tip, err := until.OwnTip(t.Context(), t.TempDir(), p.env, "redesign"); tip != "" || err == nil {
+		t.Errorf("outside a repository: %q, %v", tip, err)
+	}
+}
+
+// TestSlowGitIsCutOff: a git that takes longer than a check gives it is
+// stopped, and its conditions cannot tell, well within the hook's second.
+func TestSlowGitIsCutOff(t *testing.T) {
+	p := newProject(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec sleep 5\n"), 0o700); err != nil { //nolint:gosec // G306: a script the test runs
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	es := []ledger.Entry{
+		entry("L-br0001", branch("redesign")),
+		entry("L-t4g001", ledger.Until{Kind: ledger.UntilTag, Arg: "v*"}),
+		entry("L-d4te01", ledger.Until{Kind: ledger.UntilDate, Date: ledger.Date{Year: 2026, Month: 1, Day: 1}}),
+	}
+	start := time.Now()
+	got := until.New(p.dir, p.env, noon, nil).CheckAll(t.Context(), es)
+	if d := time.Since(start); d > 700*time.Millisecond {
+		t.Errorf("the check took %v with a git that hangs", d)
+	}
+	if got[0].Answer != until.Unknown || got[1].Answer != until.Unknown || got[2].Answer != until.Met {
+		t.Errorf("with a git that hangs: %+v", got)
+	}
+	// One condition at a time, and the tip remember keeps.
+	for _, e := range es[:2] {
+		start := time.Now()
+		r := until.New(p.dir, p.env, noon, nil).Check(t.Context(), e)
+		if d := time.Since(start); d > 700*time.Millisecond {
+			t.Errorf("%v took %v with a git that hangs", e.Until, d)
+		}
+		if r.Answer != until.Unknown || r.Why != "there was no time left to ask git in this check" {
+			t.Errorf("%v with a git that hangs: %+v", e.Until, r)
+		}
+	}
+	start = time.Now()
+	tip, err := until.OwnTip(t.Context(), p.dir, p.env, "redesign")
+	if d := time.Since(start); d > 700*time.Millisecond || tip != "" || err == nil {
+		t.Errorf("OwnTip with a git that hangs: %q, %v, in %v", tip, err, d)
 	}
 }

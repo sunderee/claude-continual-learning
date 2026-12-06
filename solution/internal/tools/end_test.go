@@ -99,6 +99,15 @@ func TestRememberRecordsTheBranchTip(t *testing.T) {
 	if err != nil || s.Tips[id] != tip {
 		t.Errorf("the tip recorded for %s is %q (%v), want %s", id, s.Tips[id], err, tip)
 	}
+	// A branch with no commit of its own keeps no tip: nothing on it can
+	// be merged yet.
+	git("branch", "fresh")
+	if text, isErr := p.call("remember", `{"kind":"rule","statement":"Leave the API alone.","why":"It is frozen.","said_by":"Ana","until":"branch fresh is merged"}`); isErr {
+		t.Fatal(text)
+	}
+	if s, err := state.NewFolder(p.dir, p.environ, nil).State(t.Context()); err != nil || len(s.Tips) != 1 {
+		t.Errorf("tips %v (%v), want only %s's", s.Tips, err, id)
+	}
 
 	// A branch not there yet, in a project outside a repository, and a
 	// condition of another kind record nothing, and the learning is
