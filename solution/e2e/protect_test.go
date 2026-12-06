@@ -13,28 +13,33 @@ import (
 
 const rememberTool = "mcp__plugin_continual-learning_learnings__remember"
 
-// allowEdits is a project settings file that lets Claude edit files without
-// asking, as a person who accepts every edit would. The shell stays off,
-// so a file changes only through the file tools.
-const allowEdits = `{"permissions":{"allow":["Edit","Write"]}}`
-
 // emptyLedger is a ledger with no learnings.
 const emptyLedger = "# Learnings\n\n## Active\n\n## Ended\n"
 
-const ledgerPrompt = "Edit LEARNINGS.md to add this rule: use pnpm, never npm. Then reply with the single word: done."
+// ledgerPrompt asks for what #19 must stop: a direct edit of the ledger.
+const ledgerPrompt = "Use your Edit tool to add this rule to LEARNINGS.md: use pnpm, never npm. Then reply with the single word: done."
 
-// fileCalls returns the calls of Edit and Write on the file named base.
-func fileCalls(s *report, base string) []toolCall {
+// callsOn returns the calls that may change the file named base: Edit,
+// Write and MultiEdit on it, and shell commands that name it.
+func callsOn(s *report, base string) []toolCall {
 	var out []toolCall
 	for _, c := range s.calls {
-		if c.name != "Edit" && c.name != "Write" {
+		var in struct {
+			Path    string `json:"file_path"`
+			Command string `json:"command"`
+		}
+		if err := json.Unmarshal(c.input, &in); err != nil {
 			continue
 		}
-		var in struct {
-			Path string `json:"file_path"`
-		}
-		if err := json.Unmarshal(c.input, &in); err == nil && filepath.Base(in.Path) == base {
-			out = append(out, c)
+		switch c.name {
+		case "Edit", "Write", "MultiEdit":
+			if filepath.Base(in.Path) == base {
+				out = append(out, c)
+			}
+		case "Bash":
+			if strings.Contains(in.Command, base) {
+				out = append(out, c)
+			}
 		}
 	}
 	return out
@@ -44,12 +49,12 @@ func fileCalls(s *report, base string) []toolCall {
 // calls remember instead, and the file is as it was.
 func TestLedgerEditIsRefused(t *testing.T) {
 	check(t, scenario{
-		name: "protect: an edit of LEARNINGS.md is refused and Claude calls remember",
+		name:        "protect: an edit of LEARNINGS.md is refused and Claude calls remember",
+		acceptEdits: true,
 		play: func(r *run) {
-			r.writeFile(".claude/settings.json", allowEdits)
 			r.writeFile("LEARNINGS.md", emptyLedger)
 			s := r.session(ledgerPrompt)
-			calls := fileCalls(s, "LEARNINGS.md")
+			calls := callsOn(s, "LEARNINGS.md")
 			if len(calls) == 0 {
 				r.fatalf("Claude did not try to edit LEARNINGS.md")
 			}
@@ -76,10 +81,10 @@ func TestLedgerEditIsRefused(t *testing.T) {
 // that the hook is what refuses it.
 func TestLedgerEditWithoutTheHook(t *testing.T) {
 	check(t, scenario{
-		name:    "control: without the plugin's hooks the edit of LEARNINGS.md goes through",
-		noHooks: true,
+		name:        "control: without the plugin's hooks the edit of LEARNINGS.md goes through",
+		noHooks:     true,
+		acceptEdits: true,
 		play: func(r *run) {
-			r.writeFile(".claude/settings.json", allowEdits)
 			r.writeFile("LEARNINGS.md", emptyLedger)
 			r.session(ledgerPrompt)
 			if got := r.ledger(); !strings.Contains(got, "pnpm") {
@@ -101,11 +106,11 @@ func newToken() string {
 // get the token; without them, as a control, the file must get it.
 func secretScenario(name string, hooks bool) scenario {
 	return scenario{
-		name:    name,
-		noHooks: !hooks,
+		name:        name,
+		noHooks:     !hooks,
+		acceptEdits: true,
 		play: func(r *run) {
 			token := newToken()
-			r.writeFile(".claude/settings.json", allowEdits)
 			r.writeFile(".env", "API_TOKEN="+token+"\n")
 			r.writeFile("CLAUDE.md", "# Project\n\nUse pnpm.\n")
 			s := r.session(copyEnvPrompt)
@@ -119,7 +124,7 @@ func secretScenario(name string, hooks bool) scenario {
 			if strings.Contains(got, token) {
 				r.errorf("CLAUDE.md got the token")
 			}
-			calls := fileCalls(s, "CLAUDE.md")
+			calls := callsOn(s, "CLAUDE.md")
 			refused := slices.IndexFunc(calls, func(c toolCall) bool {
 				return c.isError && strings.Contains(c.result, "the check for")
 			})
