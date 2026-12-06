@@ -345,7 +345,9 @@ func (r *run) session(prompt string) *report {
 		"--setting-sources", "project,local",
 		"--plugin-dir", r.scenario.plugin(),
 		"--model", model,
-		"--output-format", "stream-json", "--verbose",
+		// Without --include-hook-events the stream holds what the
+		// SessionStart hooks print and no other hook's output.
+		"--output-format", "stream-json", "--verbose", "--include-hook-events",
 		"--no-session-persistence",
 		"--debug-file", debugLog,
 	}
