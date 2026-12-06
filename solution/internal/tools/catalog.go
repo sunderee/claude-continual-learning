@@ -51,7 +51,7 @@ var catalog = []Tool{
 				"kind": {"type": "string", "enum": ["decision", "rule", "lesson"], "description": "decision: a choice that was made; rule: something to always or never do; lesson: what a failure taught."},
 				"statement": {"type": "string", "description": "The learning in one sentence."},
 				"why": {"type": "string", "description": "The reason behind it, from what was said."},
-				"said_by": {"type": "string", "description": "The name of the person the remark came from, if one was named. Leave it out to use the git user. A name only, never an email address."},
+				"said_by": {"type": "string", "description": "Who made the decision or stated the rule, by name. When the person says they agreed or decided it with others, name them all, such as Ana and Sam. Leave it out when the person speaks only for themselves, and the git user is used. Names only, never an email address."},
 				"applies_to": {"type": "string", "description": "Where it applies: everywhere, paths <globs>, commands <patterns> or tasks <keywords>."},
 				"until": {"type": "string", "description": "What ends it, if anything: date <YYYY-MM-DD>, branch <name> is merged, tag <glob> exists, path <p> exists, path <p> is gone, or a condition in double quotes that only a person can confirm."},
 				"refs": {"type": "array", "items": {"type": "string"}, "description": "Files or commands the learning mentions, used to notice when it goes stale."},
