@@ -29,8 +29,8 @@ func TestHoldsEmail(t *testing.T) {
 		{"https://ana@example.com/repo", true},
 		{"mailto:ana@example.com", true},
 		// A fullwidth or small @ counts as @, as it does for names.
-		{"ana＠example.com", true},
-		{"ana﹫example.com", true},
+		{"ana\uff20example.com", true},
+		{"ana\ufe6bexample.com", true},
 		// An SSH remote has the form of an address, and is refused: the
 		// owner's decision on #78.
 		{"git@github.com:org/repo.git", true},
@@ -95,8 +95,8 @@ func TestEmailsAreRefused(t *testing.T) {
 		})), "until"},
 		{"in refs", add(with(func(e *ledger.Entry) { e.Refs = []string{"src/", address} })), "refs"},
 		{"as an SSH remote in refs", add(with(func(e *ledger.Entry) { e.Refs = []string{"git@github.com:org/repo.git"} })), "refs"},
-		{"with a fullwidth @", add(with(func(e *ledger.Entry) { e.Statement = "Write to ana＠example.com." })), "statement"},
-		{"with a small @", add(with(func(e *ledger.Entry) { e.Why = "ana﹫example.com asked." })), "why"},
+		{"with a fullwidth @", add(with(func(e *ledger.Entry) { e.Statement = "Write to ana\uff20example.com." })), "statement"},
+		{"with a small @", add(with(func(e *ledger.Entry) { e.Why = "ana\ufe6bexample.com asked." })), "why"},
 		{"in capitals, with plus addressing", add(with(func(e *ledger.Entry) { e.Statement = "Copy ANA+LEDGER@EXAMPLE.CO.UK." })), "statement"},
 		{"in a superseding learning", supersede("L-t6w3j8", with(func(e *ledger.Entry) { e.Why = "Asked by " + address + "." })), "why"},
 		{"in the reason it ended", end("L-t6w3j8", ledger.Ended{On: today, Reason: address + " said it is done"}), "ended"},

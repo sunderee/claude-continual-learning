@@ -152,6 +152,9 @@ func (s *Store) End(ctx context.Context, id string, ended Ended) error {
 	if ended.IsZero() {
 		return errors.New("ledger: an end needs a date and a reason")
 	}
+	if holdsEmail(ended.Reason) {
+		return &FieldError{Field: "ended", Err: ErrEmailAddress}
+	}
 	return s.change(ctx, func(l *Ledger) ([]string, error) {
 		i, err := find(l, id)
 		if err != nil {
@@ -339,7 +342,8 @@ func syncDir(root *os.Root) {
 }
 
 // checkNew refuses a learning that Add and Supersede cannot record: they
-// draw its id, and record it as active.
+// draw its id, and record it as active, and no field of it may hold an
+// email address.
 func checkNew(e *Entry) error {
 	switch {
 	case e.ID != "":
@@ -347,7 +351,7 @@ func checkNew(e *Entry) error {
 	case !e.Ended.IsZero():
 		return errors.New("ledger: a new learning has not ended")
 	}
-	return nil
+	return checkEmails(e)
 }
 
 // assignID gives e an id that no learning in l has.
