@@ -128,6 +128,8 @@ type Failure struct {
 	Command string    `json:"command"`
 	Excerpt string    `json:"excerpt,omitempty"`
 	At      time.Time `json:"at,omitzero"`
+	// Then is a later command that worked and may be the way round it.
+	Then string `json:"then,omitempty"`
 }
 
 func (s *Session) init() {}
@@ -137,7 +139,7 @@ func (s *Session) ids() []string { return slices.Concat(s.Reminded, s.Delivered,
 func (s *Session) texts() []string {
 	out := s.ids()
 	for _, f := range s.Failures {
-		out = append(out, f.Command, f.Excerpt)
+		out = append(out, f.Command, f.Excerpt, f.Then)
 	}
 	return out
 }

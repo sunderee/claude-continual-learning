@@ -35,6 +35,7 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 	d := &deliverer{project: project, environ: environ, folder: folder, log: log}
 	en := &ender{project: project, environ: environ, folder: folder, log: log}
 	g := &guarder{project: project, environ: environ, folder: folder, d: d}
+	l := &learner{project: project, environ: environ, folder: folder}
 	h.SessionStart = func(ctx context.Context, e *hook.SessionStart) (hook.Answer, error) {
 		// Compaction and /clear take the scoped learnings given so far, and
 		// the guards' reminders, out of Claude's context, so they may come
@@ -80,17 +81,29 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 	}
 	h.PostToolUse = func(ctx context.Context, e *hook.PostToolUse) (hook.Answer, error) {
 		learnings, err := d.file(ctx, e)
-		return addContext(log, errors.Join(err, c.toolUsed(ctx, e)), learnings)
+		return addContext(log, errors.Join(err, c.toolUsed(ctx, e), l.succeeded(ctx, e)), learnings)
+	}
+	h.PostToolUseFailure = func(ctx context.Context, e *hook.PostToolUseFailure) (hook.Answer, error) {
+		return hook.Answer{}, l.failed(ctx, e)
 	}
 	h.Stop = func(ctx context.Context, e *hook.Stop) (hook.Answer, error) {
 		if err := en.atStop(ctx, e.SessionID); err != nil {
 			log.Error("the end conditions could not all be checked", "err", err)
 		}
-		return c.stop(ctx, e)
+		backstop, err := c.stop(ctx, e)
+		ask, askErr := l.ask(ctx, e)
+		texts := slices.DeleteFunc([]string{backstop, ask}, func(t string) bool { return t == "" })
+		if len(texts) == 0 {
+			return hook.Answer{}, errors.Join(err, askErr)
+		}
+		if err := errors.Join(err, askErr); err != nil {
+			log.Error("part of a hook's answer could not be given", "err", err)
+		}
+		return hook.Continue(strings.Join(texts, "\n\n")), nil
 	}
-	h.SessionEnd = func(context.Context, *hook.SessionEnd) error {
+	h.SessionEnd = func(ctx context.Context, e *hook.SessionEnd) error {
 		_, err := folder.PruneSessions(time.Now())
-		return err
+		return errors.Join(err, l.end(ctx, e.SessionID))
 	}
 	return h
 }
@@ -179,15 +192,16 @@ func (c *capturer) toolUsed(ctx context.Context, e *hook.PostToolUse) error {
 	return c.clear(ctx, e.SessionID)
 }
 
-// stop handles Stop: with the flag set, it asks once and clears the flag.
-// It never asks when Claude is already going on because of a Stop hook.
-func (c *capturer) stop(ctx context.Context, e *hook.Stop) (hook.Answer, error) {
+// stop handles Stop: with the flag set, it returns the backstop, once,
+// and clears the flag. It never asks when Claude is already going on
+// because of a Stop hook.
+func (c *capturer) stop(ctx context.Context, e *hook.Stop) (string, error) {
 	if e.StopHookActive {
-		return hook.Answer{}, nil
+		return "", nil
 	}
 	s, err := c.folder.Session(ctx, e.SessionID)
 	if err != nil || !s.Cue {
-		return hook.Answer{}, err
+		return "", err
 	}
 	ask := false
 	err = c.folder.UpdateSession(ctx, e.SessionID, func(s *state.Session) {
@@ -195,9 +209,9 @@ func (c *capturer) stop(ctx context.Context, e *hook.Stop) (hook.Answer, error) 
 	})
 	// A flag that cannot be cleared would ask at every Stop: ask none.
 	if err != nil || !ask {
-		return hook.Answer{}, err
+		return "", err
 	}
-	return hook.Continue(capture.Backstop), nil
+	return capture.Backstop, nil
 }
 
 // clear clears the session's flag. A session whose flag is not set is
