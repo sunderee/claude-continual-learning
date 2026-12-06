@@ -212,9 +212,9 @@ func TestSessionStartOutsideARepository(t *testing.T) {
 func TestSessionStartFlagsStaleReferences(t *testing.T) {
 	h := newHooks(t, "Sam")
 	h.writeLedger(ledgerOf(
-		learning("L-r3fs01", "Deploy with the script.", "Refs: `scripts/deploy.sh`, `src/api/`"),
+		learning("L-r3fs01", "Deploy with the script.", "Refs: `scripts/deploy.sh`, `src/api/`, `scripts/old.sh`"),
 		learning("L-r3fs02", "Read the guide.", "Refs: `README.md`"),
-	))
+	) + "\n### L-0ld001 · rule\nUse the old script.\n\n- Why: A reason.\n- Said by: Ana\n- Recorded by: Sam\n- On: 2026-10-01\n- Refs: `scripts/older.sh`\n- Ended: 2026-11-01, it was replaced\n")
 	h.file("README.md", "x\n")
 	h.file("src/api/users.ts", "x\n")
 	h.file("CLAUDE.md", "# Notes\n\nDeploy with `scripts/deploy.sh`.\nBuild with `make build`.\nSee `README.md`.\n")
@@ -229,10 +229,38 @@ func TestSessionStartFlagsStaleReferences(t *testing.T) {
 			t.Errorf("the brief lacks %q:\n%s", want, got)
 		}
 	}
-	for _, absent := range []string{"L-r3fs02 refers", "CLAUDE.md line 5", "`src/api/` does not exist"} {
+	for _, absent := range []string{"L-r3fs02 refers", "CLAUDE.md line 5", "`src/api/` does not exist", "L-0ld001", "older.sh"} {
 		if strings.Contains(got, absent) {
 			t.Errorf("the brief holds %q:\n%s", absent, got)
 		}
+	}
+	// A learning is flagged once, for the first reference that is gone.
+	if n := strings.Count(got, "L-r3fs01 refers"); n != 1 || strings.Contains(got, "old.sh") {
+		t.Errorf("L-r3fs01 is flagged %d times:\n%s", n, got)
+	}
+}
+
+// TestOneRefusedEndKeepsNoOtherFromEnding: when the store refuses to end
+// one learning, as for a reason that looks like a secret, the others whose
+// conditions are met still end.
+func TestOneRefusedEndKeepsNoOtherFromEnding(t *testing.T) {
+	h := newHooks(t, "Sam")
+	secret := "ghp_" + strings.Repeat("aB3dE5", 6)
+	h.writeLedger(ledgerOf(
+		learning("L-s3cr3t", "Wait for the token file.", "Until: path `"+secret+"` exists"),
+		learning("L-d4te01", "Keep the banner up.", "Until: date 2026-01-01"),
+	))
+	h.file(secret, "x\n")
+	_, a := h.sendInLogged("s-1", "SessionStart", `,"source":"startup"`)
+	es := h.entries()
+	if es["L-d4te01"].Ended.IsZero() || !strings.Contains(a.HookSpecificOutput.AdditionalContext, "L-d4te01 ended today") {
+		t.Errorf("L-d4te01 did not end:\n%s", a.HookSpecificOutput.AdditionalContext)
+	}
+	if !es["L-s3cr3t"].Ended.IsZero() {
+		t.Error("the learning whose reason holds a secret ended")
+	}
+	if log := errorLog(t, h.project); !strings.Contains(log, "L-s3cr3t") || strings.Contains(log, secret) {
+		t.Errorf("errors.log = %q, want L-s3cr3t named and no secret", log)
 	}
 }
 

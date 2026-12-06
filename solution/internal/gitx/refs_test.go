@@ -93,6 +93,7 @@ func TestIsAncestor(t *testing.T) {
 func TestRefs(t *testing.T) {
 	dir, env, first, second := repo(t)
 	gittest.Run(t, dir, env, "branch", "feat/x", first)
+	gittest.Run(t, dir, env, "branch", "not-asked", first)
 	asked := []string{
 		"refs/heads/main", "refs/heads/side", "refs/heads/gone", "refs/remotes/origin/main",
 		// Asking for a folder of refs gives the refs in it.

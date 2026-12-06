@@ -11,25 +11,25 @@ import (
 )
 
 // write writes files, by their paths relative to dir.
-func write(t *testing.T, dir string, files map[string]string) {
-	t.Helper()
+func write(tb testing.TB, dir string, files map[string]string) {
+	tb.Helper()
 	for name, content := range files {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 	}
 }
 
 // project is a small project: a script, a package.json with two scripts,
 // a Makefile with two targets, and a link out of the project.
-func project(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	write(t, dir, map[string]string{
+func project(tb testing.TB) string {
+	tb.Helper()
+	dir := tb.TempDir()
+	write(tb, dir, map[string]string{
 		"scripts/release.sh": "#!/bin/sh\n",
 		"src/api/users.ts":   "export {};\n",
 		"README.md":          "# x\n",
@@ -37,8 +37,8 @@ func project(t *testing.T) string {
 		"package.json":       `{"name":"x","scripts":{"build":"tsc","test:unit":"vitest"}}`,
 		"Makefile":           "build: deps\n\tgo build\n\ndeps lint:\n\t@true\nVERSION := 1\n.PHONY: build\n",
 	})
-	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "out")); err != nil {
-		t.Fatal(err)
+	if err := os.Symlink(tb.TempDir(), filepath.Join(dir, "out")); err != nil {
+		tb.Fatal(err)
 	}
 	return dir
 }
@@ -110,6 +110,9 @@ func TestCheck(t *testing.T) {
 		{"../other/x.sh", false},
 		{"out/x.sh", false},
 		{"src/../../x.sh", false},
+		// A path with .. is not checked, even inside the project: it is
+		// not where it reads.
+		{"src/../CHANGELOG.md", false},
 	} {
 		why, missing := p.Check(tc.ref)
 		if missing != tc.missing {
@@ -145,6 +148,19 @@ func TestCheckWithoutManifests(t *testing.T) {
 	if why, missing := q.Check("make release"); missing {
 		t.Errorf("a target of an included file: %q", why)
 	}
+	for _, makefile := range []string{"%.o: %.c\n\tcc -c $<\nbuild:\n\t@true\n", "$(BIN): main.go\n\tgo build\nbuild:\n\t@true\n"} {
+		write(t, dir, map[string]string{"Makefile": makefile})
+		m, err := stale.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if why, missing := m.Check("make release"); missing {
+			t.Errorf("with the Makefile %q: %q", makefile, why)
+		}
+		if err := m.Close(); err != nil {
+			t.Error(err)
+		}
+	}
 	// A package.json that cannot be read flags nothing.
 	write(t, dir, map[string]string{"package.json": "{not json"})
 	r, err := stale.Open(dir)
@@ -176,6 +192,7 @@ func TestInstructions(t *testing.T) {
 		".claude/CLAUDE.md":        "Also `scripts/dot.sh`.\n",
 		"src/api/CLAUDE.md":        "Nested files are not scanned: `scripts/nested.sh`.\n",
 		"docs/unrelated/CLAUDE.md": "`scripts/other.sh`\n",
+		".claude/rules/binary.md":  "\x00\x01 `scripts/binary.sh`\n",
 	})
 	p, err := stale.Open(dir)
 	if err != nil {
@@ -202,4 +219,39 @@ func TestInstructions(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("findings:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+// FuzzInstructions: whatever a CLAUDE.md holds, the scan ends, and each
+// finding names a line the file has, a reference written on that line,
+// and a reason that names it.
+func FuzzInstructions(f *testing.F) {
+	for _, seed := range []string{
+		"Deploy with `scripts/deploy.sh`.\n",
+		"```\n`scripts/fenced.sh`\n```\n`make release`\n",
+		"``a`b`` and `` `x` `` and `npm run deploy`\n",
+		"~~~~\n```\n`scripts/x.sh`\n~~~~\n`docs/y.md`\n",
+		"   ```\n`a.md`\n    ```\n`b.md`\n",
+		"`../x.md` `src/../y.md` `/abs.md` `https://x.io/a.md`\n",
+		"\r\n`c.md`\r\n",
+	} {
+		f.Add(seed)
+	}
+	dir := project(f)
+	f.Fuzz(func(t *testing.T, md string) {
+		write(t, dir, map[string]string{"CLAUDE.md": md})
+		p, err := stale.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		lines := strings.Split(md, "\n")
+		for _, x := range p.Instructions() {
+			if x.File != "CLAUDE.md" || x.Line < 1 || x.Line > len(lines) {
+				t.Fatalf("%+v: no such line in %q", x, md)
+			}
+			if !strings.Contains(lines[x.Line-1], x.Ref) || !strings.Contains(x.Why, x.Ref) {
+				t.Fatalf("%+v: the reference is not on its line %q, or not in the reason", x, lines[x.Line-1])
+			}
+		}
+	})
 }

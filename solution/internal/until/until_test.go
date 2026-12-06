@@ -318,3 +318,31 @@ func TestCheckAllManyBranches(t *testing.T) {
 		}
 	}
 }
+
+// TestGitBudget: once a check has spent the time it may give git, a
+// condition that needs git cannot tell, and one that does not is still
+// checked.
+func TestGitBudget(t *testing.T) {
+	p := newProject(t)
+	p.git("merge", "-q", "--no-ff", "-m", "merge", "redesign")
+	for _, all := range []bool{false, true} {
+		c := p.checker(nil)
+		until.ExpireGit(c)
+		es := []ledger.Entry{
+			entry("L-br0001", branch("redesign")),
+			entry("L-t4g001", ledger.Until{Kind: ledger.UntilTag, Arg: "v*"}),
+			entry("L-d4te01", ledger.Until{Kind: ledger.UntilDate, Date: ledger.Date{Year: 2026, Month: 1, Day: 1}}),
+		}
+		var got []until.Result
+		if all {
+			got = c.CheckAll(t.Context(), es)
+		} else {
+			for _, e := range es {
+				got = append(got, c.Check(t.Context(), e))
+			}
+		}
+		if got[0].Answer != until.Unknown || got[0].Ask || got[1].Answer != until.Unknown || got[2].Answer != until.Met {
+			t.Errorf("CheckAll %v, with git's time spent: %+v", all, got)
+		}
+	}
+}
