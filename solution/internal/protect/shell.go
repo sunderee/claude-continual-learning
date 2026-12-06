@@ -332,25 +332,37 @@ func escapeMeta(s string) string {
 }
 
 // findUses returns the uses of a find command: the folders it starts
-// from, when it deletes or runs a command on what it finds, and the files
-// it prints to.
+// from, when it deletes or runs a command on what it finds; the files it
+// prints to; and the uses of each command it runs, read as if it ran in
+// the folder find runs in. -execdir runs its command in the folder of each
+// file found, which the check does not know.
 func findUses(args []shellcmd.Word) []use {
 	var starts []shellcmd.Word
 	var out []use
 	acts := false
 	expr := false
-	for i, a := range args {
-		t := a.Text
+	for i := 0; i < len(args); i++ {
+		t := args[i].Text
 		if !expr && (strings.HasPrefix(t, "-") || t == "(" || t == "!" || t == ",") {
 			expr = true
 		}
 		if !expr {
-			starts = append(starts, a)
+			starts = append(starts, args[i])
 			continue
 		}
 		switch t {
-		case "-delete", "-exec", "-execdir", "-ok", "-okdir":
+		case "-delete":
 			acts = true
+		case "-exec", "-execdir", "-ok", "-okdir":
+			acts = true
+			// The command ends at a ;, or at a + right after {}.
+			end := i + 1
+			for end < len(args) && args[end].Text != ";" && (args[end].Text != "+" || args[end-1].Text != "{}") {
+				end++
+			}
+			run, _ := uses(shellcmd.Command{Args: args[i+1 : end]})
+			out = append(out, run...)
+			i = end
 		case "-fprint", "-fprint0", "-fprintf", "-fls":
 			if i+1 < len(args) {
 				out = append(out, use{args[i+1], writes})
