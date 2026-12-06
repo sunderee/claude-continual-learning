@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/gitx"
@@ -146,14 +147,20 @@ func (s *Store) Add(ctx context.Context, e Entry) (string, error) {
 	return e.ID, nil
 }
 
-// End moves the active learning id to the top of the ended list, ended as
-// given.
-func (s *Store) End(ctx context.Context, id string, ended Ended) error {
-	if ended.IsZero() {
-		return errors.New("ledger: an end needs a date and a reason")
+// End moves the active learning id to the top of the ended list, ended
+// today by the program's clock, for reason. The caller gives no date, so
+// none can be invented. A reason that is empty, or holds an email address,
+// is refused.
+func (s *Store) End(ctx context.Context, id, reason string) error {
+	if strings.TrimSpace(reason) == "" {
+		return &FieldError{Field: "ended", Err: errors.New("needs a reason")}
 	}
-	if holdsEmail(ended.Reason) {
+	if holdsEmail(reason) {
 		return &FieldError{Field: "ended", Err: ErrEmailAddress}
+	}
+	ended := Ended{On: DateOf(s.now()), Reason: reason}
+	if err := ended.check(); err != nil {
+		return &FieldError{Field: "ended", Err: err}
 	}
 	return s.change(ctx, func(l *Ledger) ([]string, error) {
 		i, err := find(l, id)

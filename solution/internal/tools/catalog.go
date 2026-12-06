@@ -76,7 +76,7 @@ var catalog = []Tool{
 			"additionalProperties": false
 		}`,
 		Idempotent: true,
-		Call:       notBuilt("end"),
+		// ForProject binds end to a project's ledger.
 	},
 	{
 		Name: "recall",
