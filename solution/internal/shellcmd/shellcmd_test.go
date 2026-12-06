@@ -449,7 +449,9 @@ func TestSplitTooLong(t *testing.T) {
 		{"in eval", "eval rm" + strings.Repeat(" x", shellcmd.MaxWords/2), true, 1},
 		{"in a substitution", "echo $(rm" + strings.Repeat(" x", shellcmd.MaxWords) + ")", true, 0},
 		{"in a here-document body", "cat <<A\n$(rm" + strings.Repeat(" x", shellcmd.MaxWords) + ")\nA\n", true, 0},
-		{"a quoted here-document body", "cat <<'A'\n$(rm" + strings.Repeat(" x", shellcmd.MaxWords) + ")\nA\n", false, 1},
+		{"a here-document body with its command", "cat" + strings.Repeat(" x", shellcmd.MaxWords/2) + " <<A\n$(rm" + strings.Repeat(" x", shellcmd.MaxWords/2) + ")\nA\n", true, 0},
+		{"eval, then more", "eval rm" + strings.Repeat(" x", shellcmd.MaxWords/2) + "; rm y", true, 1},
+		{"a quoted here-document body","cat <<'A'\n$(rm" + strings.Repeat(" x", shellcmd.MaxWords) + ")\nA\n", false, 1},
 		{"in quotes, one word", "rm '" + strings.Repeat(" x", shellcmd.MaxWords) + "'", false, 1},
 	}
 	for _, tt := range tests {
