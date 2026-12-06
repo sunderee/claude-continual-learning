@@ -40,12 +40,31 @@ var cues = []string{
 	"actually", "that's wrong", "that is wrong", "that's not right", "that is not right", "that's incorrect",
 }
 
-// phrases holds the cues by their first word, each split into words.
-var phrases = func() map[string][][]string {
-	m := map[string][][]string{}
+// leadCues are the cues that count only where an order starts: at the
+// start of a sentence or clause, or after one of leads. "Don't push to
+// main" is a rule; "I don't know why" is not.
+var leadCues = map[string]bool{"don't": true, "dont": true, "do not": true}
+
+// leads are the words an order may follow, and "," for the start of a
+// clause.
+var leads = map[string]bool{",": true, "please": true, "we": true, "but": true, "and": true, "so": true,
+	"also": true, "just": true, "then": true, "oh": true}
+
+// notCues are phrases with a cue word in them that state nothing to keep.
+var notCues = [][]string{{"never", "mind"}, {"as", "always"}}
+
+// phrase is a cue split into words.
+type phrase struct {
+	words []string
+	lead  bool // it counts only where an order starts
+}
+
+// phrases holds the cues by their first word.
+var phrases = func() map[string][]phrase {
+	m := map[string][]phrase{}
 	for _, c := range cues {
 		w := strings.Fields(c)
-		m[w[0]] = append(m[w[0]], w)
+		m[w[0]] = append(m[w[0]], phrase{words: w, lead: leadCues[c]})
 	}
 	return m
 }()
@@ -84,13 +103,16 @@ type sentence struct {
 	words []string // lowercase, with ' for every apostrophe
 	// question is set when the sentence ends in a question mark.
 	question bool
-	// correction is set when the sentence starts with "No," or "Nope,".
+	// correction is set when the sentence starts with "No" or "Nope" and
+	// a comma, a colon, a semicolon or a dash, as in "No, we use pnpm".
 	correction bool
 }
 
-// next reads the first sentence of line, which ends at ., ! or ? when no
-// letter or digit follows, or at the end of the line, and returns it and
-// the rest of the line. It appends the words to words.
+// next reads the first sentence of line and returns it and the rest of
+// the line. A sentence ends at a run of ., ! and ? followed by a space, a
+// closing mark or the end of the line, so the dots of .env, ./build.sh
+// and v1.2 end nothing. It appends the words to words, and "," for each
+// break between clauses.
 func next(line string, words []string) (sentence, string) {
 	s := sentence{words: words}
 	i := 0
@@ -102,16 +124,24 @@ func next(line string, words []string) (sentence, string) {
 			i = wordEnd(line, i)
 			s.words = append(s.words, normalize(line[start:i]))
 			continue
-		case r == ',' && len(s.words) == 1 && (s.words[0] == "no" || s.words[0] == "nope"):
-			s.correction = true
-		case r == '?' || r == '!' || r == '.':
-			// A run of ?, ! and . ends the sentence; it is a question if
-			// a ? is in the run.
-			for i < len(line) && strings.IndexByte("?!.", line[i]) >= 0 {
-				s.question = s.question || line[i] == '?'
-				i++
+		case r == ',' || r == ';' || r == ':' || r == '—':
+			if len(s.words) == 1 && (s.words[0] == "no" || s.words[0] == "nope") {
+				s.correction = true
 			}
-			return s, line[i:]
+			s.words = append(s.words, ",")
+		case r == '?' || r == '!' || r == '.':
+			end, question := i, false
+			for end < len(line) && strings.IndexByte("?!.", line[end]) >= 0 {
+				question = question || line[end] == '?'
+				end++
+			}
+			if after, _ := utf8.DecodeRuneInString(line[end:]); end == len(line) || unicode.IsSpace(after) ||
+				strings.ContainsRune(")]}\"'`*_”’", after) {
+				s.question = question
+				return s, line[end:]
+			}
+			i = end
+			continue
 		}
 		i += size
 	}
@@ -154,12 +184,25 @@ func normalize(w string) string {
 
 // hasPhrase reports whether words hold a cue.
 func hasPhrase(words []string) bool {
-	for i, w := range words {
-		for _, p := range phrases[w] {
-			if len(words)-i >= len(p) && slices.Equal(words[i:i+len(p)], p) {
+	i := 0
+scan:
+	for i < len(words) {
+		for _, n := range notCues {
+			if startsWith(words[i:], n) {
+				i += len(n)
+				continue scan
+			}
+		}
+		for _, p := range phrases[words[i]] {
+			if startsWith(words[i:], p.words) && (!p.lead || i == 0 || leads[words[i-1]]) {
 				return true
 			}
 		}
+		i++
 	}
 	return false
+}
+
+func startsWith(words, prefix []string) bool {
+	return len(words) >= len(prefix) && slices.Equal(words[:len(prefix)], prefix)
 }

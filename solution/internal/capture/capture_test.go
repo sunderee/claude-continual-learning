@@ -21,6 +21,12 @@ func TestHasCue(t *testing.T) {
 		{"Always write the test first.", true},
 		{"Don't use moment.js here, it's too heavy.", true},
 		{"do not touch the billing module", true},
+		{"Please don't push to main.", true},
+		{"We don't use classes in this codebase.", true},
+		{"Fix the bug, but don't change the API.", true},
+		{"Fix the bug, don't change the API.", true},
+		{"Fix it; do not touch the API.", true},
+		{"We never commit .env files.", true},
 		{"No, we deploy with `make release`, not the script.", true},
 		{"Actually, the API lives in services/api now.", true},
 		{"That's wrong: the staging database is read-only.", true},
@@ -34,6 +40,7 @@ func TestHasCue(t *testing.T) {
 		{"Fix the typo in the README.\nOh, and we never squash merge.", true},
 		{"Don’t use moment.js.", true},
 		{"Nope, it's pnpm here.", true},
+		{"No: we deploy with make.", true},
 		{"Fix the build. We always tag releases!", true},
 		{"```\nls\n```\nWe never squash merge.", true},
 
@@ -49,13 +56,25 @@ func TestHasCue(t *testing.T) {
 		{"Should we never use any? Why?", false},
 		// A cue word inside another word is no cue.
 		{"Update the nevermind.js module and the always-on flag docs", false},
-		// "No" that opens a sentence is a correction only before a comma.
+		// "No" that opens a sentence is a correction only before a mark
+		// that ends a clause.
 		{"No tests fail on main.", false},
 		// Fenced code is not the person's words.
 		{"Explain this code:\n```\n// never call this twice\nif always { run() }\n```", false},
 		// A question mark ends the question, whatever the words before it.
 		{"Should we always use Array.from here?", false},
 		{"Should we never use it?!", false},
+		// A dot that starts a name does not end the sentence.
+		{"Should we never commit .env files?", false},
+		{"Do we always run ./build.sh first?", false},
+		{"Is v1.2.3 always required?", false},
+		// Phrases with a cue word in them that state no rule.
+		{"Never mind, just fix the typo.", false},
+		{"As always, run the tests and tell me what fails.", false},
+		{"I don't know why the build fails, take a look.", false},
+		{"It doesn't build. Find out why.", false},
+		// A question mark before a closing quote ends the question.
+		{"\"Should we always rebase?\" she asked. Find her message.", false},
 	} {
 		if got := capture.HasCue(tc.prompt); got != tc.want {
 			t.Errorf("HasCue(%q) = %v, want %v", tc.prompt, got, tc.want)
