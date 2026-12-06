@@ -991,7 +991,4 @@ func TestIDsIn(t *testing.T) {
 			t.Errorf("IDsIn(%q) = %q, want %q", text, got, want)
 		}
 	}
-	if !ledger.IsID("L-k7q2m9") || ledger.IsID("L-k7q2m") || ledger.IsID(" L-k7q2m9") {
-		t.Error("IsID is wrong")
-	}
 }

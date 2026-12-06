@@ -95,11 +95,13 @@ func TestPromotedPathLearningIsNotDelivered(t *testing.T) {
 		t.Errorf("a learning .claude/rules holds was delivered:\n%s", got)
 	}
 
-	// An edit of any other file records nothing.
+	// An edit of any other file, or a read of the rules file, records
+	// nothing.
 	h.file(".claude/rules/src-api.md", "---\npaths:\n  - \"src/api/**\"\n---\n")
 	h.used("s-1", "Edit", filePath(filepath.Join(h.project, "src", "api", "users.ts")))
+	h.used("s-1", "Read", filePath(filepath.Join(h.project, ".claude", "rules", "src-api.md")))
 	if e := h.entries()["L-z0d1v4"]; e.LivesIn.File == "" {
-		t.Errorf("an edit of another file changed the ledger: %+v", e.LivesIn)
+		t.Errorf("an edit of another file, or a read, changed the ledger: %+v", e.LivesIn)
 	}
 }
 

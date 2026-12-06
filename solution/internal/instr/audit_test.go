@@ -57,12 +57,18 @@ func TestAuditClean(t *testing.T) {
 	dir := project(t, map[string]string{
 		"CLAUDE.md":                long(instr.Budget),
 		".claude/rules/src-api.md": "---\npaths:\n  - \"src/api/**\"\n---\n\n- Validate request bodies with zod. (L-api001)\n",
-		".claude/rules/src-web.md": "---\npaths:\n  - \"src/web/**\"\n---\n\n- Use the design tokens.\n",
-		"src/api/orders.ts":        "export {}\n",
+		".claude/rules/src-web.md": "---\npaths:\n  - \"src/web/**\"\n---\n\n## Notes\n\n- Use the design tokens.\n\n---\n\n## Notes\n\n- Always.\n\n---\n\n- Never.\n",
+		// A rules file loads only where it applies, and has no budget.
+		".claude/rules/big.md": strings.ReplaceAll(long(instr.Budget+50), "Plan", "Tier"),
+		"src/api/orders.ts":    "export {}\n",
 	})
+	moment := learning("L-dates1", "Use moment.js for dates.", everywhere)
+	moment.Ended = ledger.Ended{On: on, Reason: "superseded by L-dates2"}
 	l := &ledger.Ledger{Entries: []ledger.Entry{
 		learning("L-api001", "Validate request bodies with zod.", api),
 		learning("L-push01", "Never push to main.", pushes),
+		learning("L-dates2", "Use date-fns for dates, not moment.js.", everywhere),
+		moment,
 	}}
 	if got := audit(t, dir, l); len(got) != 0 {
 		t.Errorf("a clean project gave findings:\n%s", strings.Join(got, "\n"))

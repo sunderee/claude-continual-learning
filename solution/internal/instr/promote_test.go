@@ -3,6 +3,7 @@ package instr_test
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/instr"
@@ -40,10 +41,12 @@ func TestHomeOf(t *testing.T) {
 		"":                "CLAUDE.md",
 		"src/api/**":      ".claude/rules/src-api.md",
 		"src/API/":        ".claude/rules/src-api.md",
-		"src/db/*.sql":    ".claude/rules/src-db.md",
-		"**/*.test.ts":    ".claude/rules/l-home01.md",
+		"src/db/*.sql":    ".claude/rules/src-db-sql.md",
+		"**/*.test.ts":    ".claude/rules/test-ts.md",
+		"**/*.go":         ".claude/rules/go.md",
+		"**/*":            ".claude/rules/l-home01.md",
 		"docs/README.md":  ".claude/rules/docs-readme-md.md",
-		"web/[ab]/x":      ".claude/rules/web.md",
+		"web/[ab]/x":      ".claude/rules/web-ab-x.md",
 		"src/my app/**":   ".claude/rules/src-my-app.md",
 		"src/../../etc/x": ".claude/rules/src-etc-x.md",
 	} {
@@ -115,4 +118,34 @@ func TestHomes(t *testing.T) {
 	if homes, leftovers := instr.Homes(nil, lines); len(homes) != 0 || leftovers != nil {
 		t.Errorf("Homes with no ledger = %v, %v", homes, leftovers)
 	}
+}
+
+// FuzzMove: whatever the glob, the file a learning moves to is an
+// instruction file, its line names it by its id, and its frontmatter
+// lists each glob on a line of its own; whatever the line, a path it is
+// scoped to is relative to the project.
+func FuzzMove(f *testing.F) {
+	f.Add("src/api/**", "Use pnpm.", "In `src/api/`, validate bodies.")
+	f.Add("**/*.go", "a\nb", "In ../x/, do it.")
+	f.Add("../../etc", "(L-other1)", "Under ~/x: no.")
+	f.Fuzz(func(t *testing.T, glob, statement, line string) {
+		e := learning("L-fuzz01", statement, ledger.Scope{Kind: ledger.Paths, Items: []string{glob}})
+		if home := instr.HomeOf(e); !ledger.IsInstructionFile(home) {
+			t.Fatalf("HomeOf(%q) = %q, no instruction file", glob, home)
+		}
+		if !slices.Contains(ledger.IDsIn(instr.LineOf(e)), "L-fuzz01") {
+			t.Fatalf("LineOf(%q) = %q does not name its id", statement, instr.LineOf(e))
+		}
+		globs := instr.Globs([]string{glob})
+		if fm := instr.Frontmatter(globs); strings.Count(fm, "\n") != 3+len(globs) {
+			t.Fatalf("Frontmatter(%q) = %q has lines of its own in a glob", globs, fm)
+		}
+		if globs, ok := instr.ScopeOfLine(line); ok {
+			for _, g := range globs {
+				if g == "" || strings.HasPrefix(g, "/") || strings.HasPrefix(g, "~") || strings.Contains(g, "://") {
+					t.Fatalf("ScopeOfLine(%q) gave the glob %q", line, g)
+				}
+			}
+		}
+	})
 }

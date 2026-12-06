@@ -23,17 +23,15 @@ func Movable(e ledger.Entry) bool {
 
 // HomeOf returns the instruction file a learning Movable allows belongs
 // in: CLAUDE.md for one that applies everywhere, and for one scoped to
-// paths a file under .claude/rules/ named for its first glob, as
-// .claude/rules/src-api.md for src/api/**.
+// paths a file under .claude/rules/ named for the letters and digits of
+// its first glob, as .claude/rules/src-api.md for src/api/** and
+// .claude/rules/go.md for **/*.go.
 func HomeOf(e ledger.Entry) string {
 	if e.AppliesTo.Kind == ledger.Everywhere || len(e.AppliesTo.Items) == 0 {
 		return "CLAUDE.md"
 	}
 	var parts []string
 	for part := range strings.SplitSeq(e.AppliesTo.Items[0], "/") {
-		if strings.ContainsAny(part, "*?[") {
-			break
-		}
 		if s := slug(part); s != "" {
 			parts = append(parts, s)
 		}

@@ -245,8 +245,8 @@ func (s *Store) EndAll(ctx context.Context, ends []Ending) ([]string, error) {
 // instruction file it lives in, dated today by the store's clock; ""
 // records that it lives in the ledger alone. A learning that already
 // lives there keeps its date, and one that is not active, or not in the
-// ledger, is skipped. It returns the ids it changed, in one change; with
-// none, the file is not written.
+// ledger, is skipped. It returns the ids it changed, in the order of the
+// ledger, in one change; with none, the file is not written.
 func (s *Store) SetHomes(ctx context.Context, homes map[string]string) ([]string, error) {
 	today := DateOf(s.now())
 	for id, file := range homes {
@@ -285,7 +285,6 @@ func (s *Store) SetHomes(ctx context.Context, homes map[string]string) ([]string
 	if err != nil {
 		return nil, err
 	}
-	slices.Sort(done)
 	return done, nil
 }
 

@@ -432,9 +432,6 @@ func (e *Entry) Validate() error {
 	return nil
 }
 
-// IsID reports whether s is an id, as L-k7q2m9 is.
-func IsID(s string) bool { return idPattern.MatchString(s) }
-
 // idInText finds an id inside a text, as a word of its own.
 var idInText = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(L-[a-z0-9]{6})(?:$|[^A-Za-z0-9_-])`)
 
