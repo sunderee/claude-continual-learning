@@ -31,11 +31,18 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 		return h
 	}
 	folder := state.NewFolder(project, environ, log)
-	h.SessionStart = func(ctx context.Context, _ *hook.SessionStart) (hook.Answer, error) {
-		return hook.AddContext(sessionBrief(ctx, project, environ)), nil
-	}
 	c := &capturer{folder: folder, log: log}
 	d := &deliverer{project: project, environ: environ, folder: folder, log: log}
+	h.SessionStart = func(ctx context.Context, e *hook.SessionStart) (hook.Answer, error) {
+		// Compaction and /clear take the scoped learnings given so far out
+		// of Claude's context, so they may come again.
+		if e.Source == "compact" || e.Source == "clear" {
+			if err := d.forget(ctx, e.SessionID); err != nil {
+				log.Error("the learnings given in the session could not be forgotten", "err", err)
+			}
+		}
+		return hook.AddContext(sessionBrief(ctx, project, environ)), nil
+	}
 	h.PreToolUse = func(ctx context.Context, e *hook.PreToolUse) (hook.Answer, error) {
 		if a, err := preToolUse(protect.New(project, environ), e); err != nil || a != (hook.Answer{}) {
 			return a, err

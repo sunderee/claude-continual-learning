@@ -217,14 +217,24 @@ func startsWith(cmd shellcmd.Command, want []string) bool {
 }
 
 // wordMatches reports whether word matches a word of a pattern, which may
-// hold * and ? as a path glob does.
+// hold * and ? as a path glob does, except that they match a slash too: a
+// command's words are not paths, and git push origin * should match
+// feature/x. A pattern word that is not a well-formed glob, such as the [
+// of [ -f, is compared as plain text.
 func wordMatches(pattern, word string) bool {
 	if !isGlob(pattern) {
 		return pattern == word
 	}
-	ok, err := path.Match(pattern, word)
-	return ok && err == nil
+	ok, err := path.Match(slashless.Replace(pattern), slashless.Replace(word))
+	if err != nil {
+		return pattern == word
+	}
+	return ok
 }
+
+// slashless turns each slash into a character of Unicode's private use
+// area, which path.Match does not take for a separator.
+var slashless = strings.NewReplacer("/", "\uf8ff")
 
 // isGlob reports whether a word of a pattern holds a character a glob
 // reads.
@@ -235,20 +245,33 @@ func isGlob(word string) bool {
 // MatchTask reports whether keyword, a task keyword from a learning's
 // scope such as migration or release notes, is in prompt. Words are
 // compared ignoring case, the keyword's words must follow one another in
-// the prompt, and an English plural on either side still matches:
-// migration matches migrations, and classes matches class.
+// the prompt, and a word matches its English plural either way:
+// migration matches migrations, classes matches class, and category
+// matches categories.
 func MatchTask(keyword, prompt string) bool {
 	return ReadPrompt(prompt).Mentions(keyword)
 }
 
 // Prompt is a prompt read as words, so that many task keywords can be
 // matched against it with one reading.
-type Prompt []string
+type Prompt struct {
+	words []string
+	// at holds the places of the words by their first two letters, which
+	// a word shares with its plural.
+	at map[string][]int
+}
 
 // ReadPrompt reads prompt as MatchTask does.
 func ReadPrompt(prompt string) Prompt {
-	return taskWords(prompt)
+	p := Prompt{words: taskWords(prompt), at: map[string][]int{}}
+	for i, w := range p.words {
+		p.at[lead(w)] = append(p.at[lead(w)], i)
+	}
+	return p
 }
+
+// lead returns the first two bytes of w, or w when it is shorter.
+func lead(w string) string { return w[:min(2, len(w))] }
 
 // Mentions reports whether keyword is in p, as MatchTask says.
 func (p Prompt) Mentions(keyword string) bool {
@@ -256,16 +279,50 @@ func (p Prompt) Mentions(keyword string) bool {
 	if len(want) == 0 {
 		return false
 	}
-	for i := 0; i+len(want) <= len(p); i++ {
-		if slices.Equal(p[i:i+len(want)], want) {
+	for _, i := range p.at[lead(want[0])] {
+		if i+len(want) <= len(p.words) && sameWords(p.words[i:i+len(want)], want) {
 			return true
 		}
 	}
 	return false
 }
 
-// taskWords returns the words of s, lowercase and singular: runs of
-// letters and digits, with a possessive 's dropped.
+// sameWords reports whether each of a is the same word as the one of b
+// at its place.
+func sameWords(a, b []string) bool {
+	for i := range a {
+		if !sameWord(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameWord reports whether a and b are the same word, or one is the
+// English plural of the other, roughly: with s, with es, or with ies for a
+// final y. The singular must have three letters or more, so io is not the
+// singular of ios.
+func sameWord(a, b string) bool {
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	if a == b {
+		return true
+	}
+	if len(a) < 3 || !strings.HasPrefix(b, a[:len(a)-1]) {
+		return false
+	}
+	switch b[len(a)-1:] {
+	case a[len(a)-1:] + "s", a[len(a)-1:] + "es":
+		return true
+	case "ies":
+		return a[len(a)-1] == 'y'
+	}
+	return false
+}
+
+// taskWords returns the words of s, lowercase: runs of letters and
+// digits, with a possessive 's dropped.
 func taskWords(s string) []string {
 	var out []string
 	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
@@ -273,22 +330,8 @@ func taskWords(s string) []string {
 	}) {
 		w = strings.TrimSuffix(strings.TrimSuffix(strings.Trim(w, "'’"), "'s"), "’s")
 		if w != "" {
-			out = append(out, singular(w))
+			out = append(out, w)
 		}
 	}
 	return out
-}
-
-// singular returns w without the s or es of an English plural, roughly:
-// classes is class, migrations is migration, and class stays class.
-func singular(w string) string {
-	if len(w) <= 3 || !strings.HasSuffix(w, "s") || strings.HasSuffix(w, "ss") {
-		return w
-	}
-	for _, end := range []string{"sses", "shes", "ches", "xes"} {
-		if strings.HasSuffix(w, end) {
-			return w[:len(w)-2]
-		}
-	}
-	return w[:len(w)-1]
 }

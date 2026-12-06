@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -52,34 +53,52 @@ func (d *deliverer) scoped(k ledger.ScopeKind, match func(item string) bool) []l
 	return out
 }
 
-// claim returns those of es not yet given to Claude in session, marks
-// them given, and counts each in state.json.
-func (d *deliverer) claim(ctx context.Context, session string, es []ledger.Entry) ([]ledger.Entry, error) {
+// give returns header and the learnings of es not yet given to Claude in
+// session, as many as one delivery holds, or "" when none is new. It marks
+// those it lists as given and counts each in state.json; those it has no
+// room for come with the next call that matches them.
+func (d *deliverer) give(ctx context.Context, session, header string, es []ledger.Entry) (string, error) {
 	if len(es) == 0 {
-		return nil, nil
+		return "", nil
 	}
-	var fresh []ledger.Entry
+	var text string
+	var listed []ledger.Entry
 	err := d.folder.UpdateSession(ctx, session, func(s *state.Session) {
-		fresh = fresh[:0]
-		for _, e := range es {
-			if !slices.Contains(s.Delivered, e.ID) {
-				s.Delivered = append(s.Delivered, e.ID)
-				fresh = append(fresh, e)
-			}
+		fresh := slices.DeleteFunc(slices.Clone(es), func(e ledger.Entry) bool { return slices.Contains(s.Delivered, e.ID) })
+		text, listed = "", nil
+		if len(fresh) == 0 {
+			return
+		}
+		var n int
+		text, n = brief.Delivery(header, fresh)
+		listed = fresh[:n]
+		for _, e := range listed {
+			s.Delivered = append(s.Delivered, e.ID)
 		}
 	})
-	if err != nil || len(fresh) == 0 {
-		return nil, err
+	if err != nil || len(listed) == 0 {
+		return "", err
 	}
 	if err := d.folder.UpdateState(ctx, func(st *state.State) {
-		for _, e := range fresh {
+		for _, e := range listed {
 			st.Deliveries[e.ID]++
 		}
 	}); err != nil {
 		// The count serves the audit; the learnings still reach Claude.
 		d.log.Error("the delivery count could not be kept", "err", err)
 	}
-	return fresh, nil
+	return text, nil
+}
+
+// forget lets the learnings given in session come again, after Claude
+// Code compacted or cleared its context. A session without a file is
+// left without one.
+func (d *deliverer) forget(ctx context.Context, session string) error {
+	s, err := d.folder.Session(ctx, session)
+	if err != nil || len(s.Delivered) == 0 {
+		return err
+	}
+	return d.folder.UpdateSession(ctx, session, func(s *state.Session) { s.Delivered = nil })
 }
 
 // inputText returns the text field name of a tool call's input, or ""
@@ -104,17 +123,14 @@ func (d *deliverer) file(ctx context.Context, e *hook.PostToolUse) (string, erro
 	if !ok {
 		return "", nil
 	}
-	fresh, err := d.claim(ctx, e.SessionID, d.scoped(ledger.Paths, func(glob string) bool { return scope.MatchPath(glob, rel) }))
-	if err != nil || len(fresh) == 0 {
-		return "", err
-	}
-	return brief.Delivery("Learnings from LEARNINGS.md for "+rel+", which you just read or changed:", fresh), nil
+	return d.give(ctx, e.SessionID, "Learnings from LEARNINGS.md for "+rel+", which you just read or changed:",
+		d.scoped(ledger.Paths, func(glob string) bool { return scope.MatchPath(glob, rel) }))
 }
 
 // relative returns where the file p names really is, as a path relative
 // to the project's root with forward slashes, and false when it is not
-// inside the root. A relative p is read from cwd. Links are followed, in
-// p and in the root, as far as they exist.
+// inside the root. A relative p is read from cwd. Links are followed, and
+// .. taken after them, as the system does.
 func (d *deliverer) relative(p, cwd string) (string, bool) {
 	if p == "" || d.project == "" {
 		return "", false
@@ -123,42 +139,62 @@ func (d *deliverer) relative(p, cwd string) (string, bool) {
 		if !filepath.IsAbs(cwd) {
 			return "", false
 		}
-		p = filepath.Join(cwd, p)
+		// Not filepath.Join, which would take .. before following links.
+		p = cwd + string(filepath.Separator) + p
 	}
-	rel, err := filepath.Rel(realPath(d.project), realPath(p))
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	file, ok := realPath(p)
+	if !ok {
 		return "", false
 	}
-	return filepath.ToSlash(rel), true
+	root, err := os.Stat(d.project)
+	if err != nil {
+		return "", false
+	}
+	// The root is known among the folders that hold the file by what it
+	// is, not by how its name is written, so a link to it, or its name in
+	// another letter case on a disk that ignores case, still finds it.
+	for dir := filepath.Dir(file); ; dir = filepath.Dir(dir) {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(info, root) {
+			rel, err := filepath.Rel(dir, file)
+			return filepath.ToSlash(rel), err == nil
+		}
+		if filepath.Dir(dir) == dir {
+			return "", false
+		}
+	}
 }
 
-// realPath returns p with its links followed. Of a path that does not
-// exist, such as a file a call is about to write, the folders that exist
-// are followed and the rest is kept as written.
-func realPath(p string) string {
-	p = filepath.Clean(p)
+// realPath returns where the absolute path p really is: its links
+// followed and each .. taken after the link before it, as the system
+// does. Of a path that does not exist yet, such as a file a call is about
+// to write, the folders that exist are followed and the names after them
+// kept; it returns false when one of those names is . or .., which the
+// system could not take either.
+func realPath(p string) (string, bool) {
 	var rest []string
-	for {
+	for p != "" {
 		if found, err := filepath.EvalSymlinks(p); err == nil {
-			return filepath.Join(append([]string{found}, rest...)...)
+			return filepath.Join(append([]string{found}, rest...)...), true
 		}
-		parent := filepath.Dir(p)
-		if parent == p {
-			return filepath.Join(append([]string{p}, rest...)...)
+		p = strings.TrimRight(p, string(filepath.Separator))
+		i := strings.LastIndexByte(p, filepath.Separator)
+		if i < 0 {
+			break
 		}
-		rest = append([]string{filepath.Base(p)}, rest...)
-		p = parent
+		name := p[i+1:]
+		if name == "." || name == ".." {
+			break
+		}
+		rest = append([]string{name}, rest...)
+		p = p[:i+1]
 	}
+	return "", false
 }
 
 // task gives the learnings scoped to a task the prompt names.
 func (d *deliverer) task(ctx context.Context, e *hook.UserPromptSubmit) (string, error) {
-	prompt := scope.ReadPrompt(e.Prompt)
-	fresh, err := d.claim(ctx, e.SessionID, d.scoped(ledger.Tasks, prompt.Mentions))
-	if err != nil || len(fresh) == 0 {
-		return "", err
-	}
-	return brief.Delivery("Learnings from LEARNINGS.md for the task this prompt asks for:", fresh), nil
+	return d.give(ctx, e.SessionID, "Learnings from LEARNINGS.md for the task this prompt asks for:",
+		d.scoped(ledger.Tasks, scope.ReadPrompt(e.Prompt).Mentions))
 }
 
 // command gives the learnings scoped to a shell command before it runs,
@@ -172,11 +208,7 @@ func (d *deliverer) command(ctx context.Context, e *hook.PreToolUse) (string, er
 	if strings.TrimSpace(cmd) == "" {
 		return "", nil
 	}
-	line := scope.SplitLine(cmd)
-	fresh, err := d.claim(ctx, e.SessionID, d.scoped(ledger.Commands, line.Matches))
-	if err != nil || len(fresh) == 0 {
-		return "", err
-	}
-	return brief.Delivery("Stopped once, before this command, to give you the learnings from LEARNINGS.md that apply to it. "+
-		"Take them into account; if the command still fits, run it again, and it will not be stopped again in this session.", fresh), nil
+	return d.give(ctx, e.SessionID, "Stopped once, before this command, to give you the learnings from LEARNINGS.md that apply to it. "+
+		"Take them into account; if the command still fits, run it again, and it will not be stopped again in this session.",
+		d.scoped(ledger.Commands, scope.SplitLine(cmd).Matches))
 }
