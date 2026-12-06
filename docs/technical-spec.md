@@ -72,8 +72,10 @@ solution/
   internal/
     ledger/      file format, parser, renderer, store
     scrub/       secret checks
+    protect/     refusing changes to the ledger and the state folder,
+                 and secrets in instruction files
     scope/       path globs and task keywords
-    shellcmd/    splitting and normalising shell commands
+    shellcmd/    splitting a shell line into commands and words
     until/       end conditions
     stale/       missing paths and commands
     guard/       reminder, breach, block
@@ -219,7 +221,7 @@ All hooks are command hooks that run the launcher with the argument `hook`, with
 |---|---|
 | `SessionStart` | Evaluates end conditions and staleness. Injects the brief: what the ledger is, the names of the tools, the active project-wide learnings that are not in an instruction file, and notices (rules that ended, lines that look stale, parse errors). Runs again after compaction. |
 | `UserPromptSubmit` | Injects learnings scoped to a task the prompt mentions. Sets a per-session flag when the prompt has cues of a decision or correction, and adds a one-line nudge to record it. Stores no prompt text. |
-| `PreToolUse` | Guards: stop once with the reminder, or block. Refuses direct edits to the ledger and state folder, and shell commands that run the person-only CLI commands. Allows our own tools without a prompt. Refuses an edit to an instruction file whose new content contains a secret. |
+| `PreToolUse` | Guards: stop once with the reminder, or block. Refuses direct edits to the ledger and state folder, and shell commands that run the person-only CLI commands. Allows our own tools without a prompt. Refuses an edit to an instruction file whose new content contains a secret. "Protected files" says how. |
 | `PostToolUse` | After a read or edit under a scoped path, injects the learnings for that path once per session. After a shell command succeeds, notes it for lesson detection. |
 | `PostToolUseFailure` | Records the failed command and a checked excerpt of the error for this session. |
 | `Stop` | If the prompt had decision cues and nothing was recorded, asks Claude once to record it or move on. If a failure was followed by a command that worked and no lesson exists, asks once the same way. Never asks when `stop_hook_active` is true. |
@@ -268,7 +270,7 @@ Until the promotion to instruction files is built, every learning takes the hook
 
 The hook route differs by scope, because of when hook context arrives. A path-scoped learning is injected after Claude first reads or edits a matching file in a session. A task-scoped learning is injected with the prompt. A command-scoped learning has to arrive before the command, so the first matching call in a session is denied with the learning as the reason, and the repeat passes. That stop counts as a breach only when the learning carries a guard.
 
-Path globs support `*`, `**` and `?`, are matched against paths relative to the project root, and can never match outside it. Command patterns are sequences of words matched against each simple command in a shell line, after `internal/shellcmd` has split the line on `&&`, `||`, `;` and `|`, and removed wrappers such as `env VAR=x`, `command`, `sudo` and a leading `cd dir &&`. A pattern may opt into a regular expression; Go's `regexp` runs in linear time, so a pattern from a committed file cannot hang a hook. Task scope is keyword matching on the prompt.
+Path globs support `*`, `**` and `?`, are matched against paths relative to the project root, and can never match outside it. Command patterns are sequences of words matched against each simple command in a shell line, after `internal/shellcmd` has split the line into simple commands, as "Protected files" describes, and removed wrappers such as `env VAR=x`, `command` and `sudo`. In `cd dir && npm test`, `cd dir` is a command of its own. A pattern may opt into a regular expression; Go's `regexp` runs in linear time, so a pattern from a committed file cannot hang a hook. Task scope is keyword matching on the prompt.
 
 ## End conditions and staleness
 
@@ -333,6 +335,35 @@ The check does not catch these disguises, each an entry of the corpus:
 - A passphrase of words in .env under a name that does not look secret.
 - A secret in the form of a UUID, with no secret-looking name before it.
 - A random hex string after a word for a hash.
+
+## Protected files
+
+`internal/protect` decides, at `PreToolUse`, on calls of Edit, Write, MultiEdit, NotebookEdit and Bash. For any other tool it gives no answer, and Claude Code decides as it would without the plugin.
+
+What it refuses:
+
+- Any change to `LEARNINGS.md` at the project's root, or to `.claude/continual-learning/` or anything in it, whatever the new text. The reason says that only the plugin's tools change the ledger, and names `remember`, `end` and `guard`. Reading stays allowed.
+- A change to an instruction file whose new text the secret check refuses: `content` for Write, `new_string` for Edit, each `new_string` for MultiEdit, `new_source` for NotebookEdit. An instruction file is `CLAUDE.md` or `CLAUDE.local.md` in any folder, or any file below a `.claude/rules/` folder. The reason names the layer and what the text looks like, never the value. When the check cannot run, such as with a `.env` file over 1 MiB, the change is refused: the check fails closed.
+
+How it reads a path:
+
+- A relative path is taken from the folder the event gives as `cwd`, or else from the project's root.
+- A path is compared as written, and with its symbolic links resolved: those of the longest part of it that exists, and a link that leads to nothing by its text, since a write through it creates its target. It follows at most 40 links, and resolves no path over 4,096 bytes, which the system would not open.
+- Names compare without regard to letter case, as they do on the disks of macOS and Windows.
+- A path that is the ledger by another name, such as a hard link, is found by comparing the file itself.
+
+How it reads a shell command. `internal/shellcmd` splits a line into simple commands as bash reads it: at `;`, `&&`, `||`, `|`, `&` and line breaks, and inside `( )`, `{ }`, `$( )`, backticks, `<( )` and `>( )`. It reads the script given to `sh -c`, `bash -c` and the like, and to `eval`, 8 levels deep at most. It skips the bodies of here-documents, drops reserved words such as `if` and `do` and assignments before a command, and takes off the wrappers `command`, `builtin`, `time`, `exec`, `nohup`, `env`, `sudo`, `doas`, `nice`, `timeout` and `stdbuf`. It follows `cd`, `pushd`, `popd`, `env -C` and `sudo -D`, so each name is read from the folder its command runs in; a `cd` in a pipeline or in the background changes nothing, as in bash. A word that changes when the line runs, such as `$f`, `$(…)` or `{a,b}`, is marked as unknown, and a glob such as `LEARN*` is kept as a pattern. A pattern is matched against the protected paths, the instruction files at the root, and the folders that hold them.
+
+For each command, `internal/protect` finds the files it writes or removes:
+
+- the target of each redirect that writes, such as `>`, `>>`, `>|` or `&>`;
+- the files of commands that change files: `tee`, `cp`, `mv`, `install`, `rsync`, `scp`, `ln`, `rm`, `rmdir`, `unlink`, `shred`, `trash`, `dd of=`, `sed -i`, `perl -i`, `awk -i inplace`, `sort -o`, the second file of `uniq`, the starting points of `find` with `-delete` or `-exec`, and the files of the command `-exec` runs;
+- the files of `git checkout`, `git restore` (but not of `--staged` alone), `git rm`, `git mv` and `git clean` (but not with `-n`), from the folder `git -C` gives;
+- every word of a command not known to only read, and the value after `=` in each of its options. `cat`, `grep`, `ls`, `echo` and 68 other commands are known to only read, and so is `sed` without `-i`. Any other git command, such as `git add` or `git commit`, is taken to change no file it names.
+
+It refuses a command that writes or removes the ledger or anything in the state folder, or that removes or moves the project, a folder above it, or its `.claude` folder. A command that writes to an instruction file has its whole line put through the secret check. A line with more than 10,000 commands or 10,000 words, or a command after more than 64 changes of folder, is refused as too long to check. These limits keep the check inside the hook's second: on 3 MiB lines it takes at most 161 ms on the development Mac.
+
+Besides the cases of each rule, a test runs 1,856 commands with bash, each in its own copy of a project, and fails if one changes a protected file that the check let through. 1,493 of them change one. Fuzz tests check that any line splits the same way twice, within a bound on its words, and that the check answers every line without an error.
 
 ## Concurrency
 
@@ -403,6 +434,20 @@ GitHub Actions, using only actions published by GitHub and pinned to commit hash
 - With no `fsync`, a crash of the machine can lose the last change to `state.json` or a session file: a counter or a session flag, never anything of the person's.
 - Two branches that both append learnings will conflict in `LEARNINGS.md` at the same place. The conflict is plain text and resolves by keeping both.
 - An email address spelled out in words, such as `ana at example dot com`, passes as a name.
+- A git `user.name` that the secret check takes for a secret blocks every new learning until it changes, since the check refuses the whole write.
+- The protection of files reads text, not what a command does when it runs. It does not catch:
+  - a file named at run time: `f=LEARNINGS.md; rm $f`, `rm $(echo LEARNINGS.md)`, `rm {LEARNINGS,x}.md`, `find . -name LEARNINGS.md -delete`, or `xargs rm`;
+  - a command that `find -execdir` runs, which the check reads from the folder `find` runs in rather than from the folder of each file found;
+  - a command another program runs from a string, such as `su -c`, `script -c`, `flock -c`, `watch`, `env -S`, or `sh -c` given to `find -exec` or `xargs`;
+  - a `cd` to a folder named at run time, which the check takes to lead back to a folder the line was in before: `cd $d && rm LEARNINGS.md` run from a subfolder, with `$d` the project;
+  - a program that opens the file itself, such as a script, `python3 -c`, `awk` printing to a file, or `sed`'s `w` command;
+  - a git command other than `checkout`, `restore`, `rm`, `mv` and `clean`, such as `git stash`, `git reset --hard`, `git pull` or `git apply`;
+  - a script nested more than 8 levels deep, or longer than the line plus 64 KiB;
+  - a change made by any tool other than Edit, Write, MultiEdit, NotebookEdit and Bash, such as another plugin's tool server.
+- A command not known to only read is refused when it names the ledger, even if it only reads it: `python3 tool.py LEARNINGS.md`. The reason says that reading with Read is allowed.
+- Names compare without regard to letter case on every disk, so on a case-sensitive disk `learnings.md` is protected too.
+- The secret check on an instruction file reads the new text only. `cat .env >> CLAUDE.md` passes, and so does an Edit whose new text completes a secret with text already in the file.
+- An event over 4 MiB, or a check that runs past the hook's second, gets no answer, and the call goes ahead: a hook never breaks a session.
 
 ## Naming
 
