@@ -23,6 +23,7 @@ const (
 	ledger = "ledger"
 	state  = "state"
 	secret = "secret"
+	person = "person"
 )
 
 // kind tells which refusal reason is, from words only that reason uses.
@@ -37,6 +38,8 @@ func kind(tb testing.TB, reason string) string {
 		return ledger
 	case strings.Contains(reason, ".claude/continual-learning/"):
 		return state
+	case strings.Contains(reason, "for the person"):
+		return person
 	}
 	tb.Fatalf("a reason of no known kind: %q", reason)
 	return ""

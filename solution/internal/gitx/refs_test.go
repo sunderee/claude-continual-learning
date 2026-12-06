@@ -213,3 +213,27 @@ func TestSymbolicRef(t *testing.T) {
 		t.Errorf("SymbolicRef(-q): %v, want it refused", err)
 	}
 }
+
+func TestTopLevel(t *testing.T) {
+	dir, env, _, _ := repo(t)
+	sub := filepath.Join(dir, "a", "b")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{dir, sub} {
+		got, err := gitx.TopLevel(t.Context(), d, env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ = filepath.EvalSymlinks(got); got != want {
+			t.Errorf("TopLevel(%s) = %q, want %q", d, got, want)
+		}
+	}
+	if _, err := gitx.TopLevel(t.Context(), t.TempDir(), env); err == nil {
+		t.Error("TopLevel outside a repository gave no error")
+	}
+}

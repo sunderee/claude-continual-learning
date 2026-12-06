@@ -88,6 +88,7 @@ func TestDeliveryBudget(t *testing.T) {
 // full of references, the session's brief comes well within the hook's
 // second, and every met condition ends, in one change of the ledger.
 func TestSessionStartBudget(t *testing.T) {
+	realBudget(t)
 	h := newHooks(t, "Sam")
 	h.repoWithMergedBranch()
 	var b strings.Builder
@@ -140,6 +141,7 @@ func TestSessionStartBudget(t *testing.T) {
 // share, so after a few every merged branch has ended its learning, even
 // those after many that are not met, and no start takes long.
 func TestEveryBranchInTheSessionStartBudget(t *testing.T) {
+	realBudget(t)
 	h := newHooks(t, "Sam")
 	h.repoWithMergedBranch()
 	h.git("switch", "-q", "-c", "wip")
@@ -180,4 +182,13 @@ func TestEveryBranchInTheSessionStartBudget(t *testing.T) {
 	if n := active(); n != 100 {
 		t.Errorf("after %d session starts, %d learnings are active, want the 100 not merged", starts, n)
 	}
+}
+
+// realBudget gives the check of end conditions until's own time for git,
+// for the rest of the test.
+func realBudget(t *testing.T) {
+	t.Helper()
+	old := checkBudget
+	checkBudget = 0
+	t.Cleanup(func() { checkBudget = old })
 }

@@ -81,6 +81,13 @@ func New(project string, environ []string, now time.Time, tips map[string]string
 	return &Checker{project: project, environ: environ, now: now, tips: tips, budget: gitBudget}
 }
 
+// SetBudget gives c the time d for git, in place of the quarter second it
+// has by default. Tests give it more, so that what a check answers does
+// not depend on how busy the machine is.
+func (c *Checker) SetBudget(d time.Duration) {
+	c.budget = d
+}
+
 // CheckAll returns whether the end condition of each of es is met, as
 // Check does, in the order of es. It asks git for the branches of all
 // their conditions at once, so that their number costs no more calls.

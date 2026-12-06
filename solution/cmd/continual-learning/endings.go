@@ -107,6 +107,9 @@ func (en *ender) run(ctx context.Context, asking bool) (endings, error) {
 	now := time.Now()
 	tips := maps.Clone(st.Tips)
 	c := until.New(en.project, en.environ, now, tips)
+	if checkBudget > 0 {
+		c.SetBudget(checkBudget)
+	}
 	results := c.CheckAll(ctx, es)
 	var out endings
 	var met []ledger.Ending
@@ -344,3 +347,9 @@ func staleNotices(ctx context.Context, project string, environ []string, l *ledg
 // ignoreBudget is how long git may take to say which missing paths it
 // ignores.
 const ignoreBudget = 250 * time.Millisecond
+
+// checkBudget, when not zero, is the time the check of end conditions may
+// spend on git, in place of until's own. Tests set it, so that what they
+// check does not depend on how busy the machine is; the tests of the
+// budget keep until's own.
+var checkBudget time.Duration

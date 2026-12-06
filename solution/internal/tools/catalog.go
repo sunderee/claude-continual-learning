@@ -97,20 +97,26 @@ var catalog = []Tool{
 	},
 	{
 		Name: "guard",
-		Description: "Attach a guard to a rule, so that an action the rule forbids is stopped with the rule as the reason. " +
-			"In remind mode, the first matching action in a session is stopped once. In block mode, every matching action is denied. " +
-			"Switch a rule to block when the person says it keeps being broken.",
+		Description: "Attach a guard to a rule, so that code stops a shell command or a file change the rule forbids, with the rule as the reason. " +
+			"In remind mode, the first matching call in a session is stopped once; a matching call after that runs, is a breach, and switches the guard to block. " +
+			"In block mode, every matching call is denied. Use block when the person says the rule keeps being broken. " +
+			"The rule is a learning, by its id, or a line of CLAUDE.md or another instruction file, quoted as written, which is recorded as a learning first. " +
+			"A guard checks command patterns or path globs, so a rule only a model can judge cannot have one. No tool lifts a block: only the person can, in a terminal.",
 		InputSchema: `{
 			"type": "object",
 			"properties": {
-				"id": {"type": "string", "description": "The id of the rule, such as L-k7q2m9."},
-				"mode": {"type": "string", "enum": ["remind", "block"], "description": "remind: stop the first matching action in each session; block: deny every matching action."}
+				"id": {"type": "string", "description": "The id of the rule in LEARNINGS.md, such as L-k7q2m9. Leave it out to guard a line of an instruction file."},
+				"instruction": {"type": "string", "description": "A rule that is only a line of CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md or .claude/rules/*.md, quoted as it is written there. Give it instead of id."},
+				"applies_to": {"type": "string", "description": "With instruction: what the guard checks, commands <patterns> or paths <globs>."},
+				"why": {"type": "string", "description": "With instruction: the reason for the rule, from what was said. Without it, the reason names the file and line."},
+				"said_by": {"type": "string", "description": "With instruction: who stated the rule, by name. Leave it out to use the git user. Names only, never an email address."},
+				"mode": {"type": "string", "enum": ["remind", "block"], "description": "remind: stop the first matching call in each session; block: deny every matching call from now on."}
 			},
-			"required": ["id", "mode"],
+			"required": ["mode"],
 			"additionalProperties": false
 		}`,
 		Idempotent: true,
-		Call:       notBuilt("guard"),
+		// ForProject binds guard to a project's ledger.
 	},
 	{
 		Name: "audit",

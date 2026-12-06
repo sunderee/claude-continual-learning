@@ -71,6 +71,14 @@ func (l *Ledger) Render() ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
+// Markdown returns e as the ledger writes it: its heading, statement and
+// fields.
+func (e Entry) Markdown() string {
+	var b strings.Builder
+	writeEntry(&b, &e)
+	return strings.TrimPrefix(b.String(), "\n")
+}
+
 func writeEntry(b *strings.Builder, e *Entry) {
 	fmt.Fprintf(b, "\n### %s · %s\n%s\n\n", e.ID, e.Kind, e.Statement)
 	for _, f := range fields {

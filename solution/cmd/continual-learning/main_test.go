@@ -8,7 +8,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+// TestMain gives the check of end conditions a minute for git, so that a
+// test of what it answers does not fail on a busy machine; the tests of
+// the budget take until's own back, with realBudget. A guard takes a
+// repeat for a breach however soon it comes, so that a test need not
+// wait; TestGuardCallsSentTogether takes the real window.
+func TestMain(m *testing.M) {
+	checkBudget = time.Minute
+	alongside = 0
+	os.Exit(m.Run())
+}
 
 // releaseVersion reads VERSION at the module root, the file the binary embeds.
 func releaseVersion(t *testing.T) string {
@@ -174,5 +186,34 @@ func TestLogWithholdsSecrets(t *testing.T) {
 				t.Errorf("logged %q, want a line saying a record was withheld", logged)
 			}
 		})
+	}
+}
+
+// TestPersonCommands: the person's commands run from the project's folder,
+// and are listed in the usage.
+func TestPersonCommands(t *testing.T) {
+	h := guarded(t, npmRule("Guard: block since 2026-11-30"))
+	t.Chdir(h.project)
+	for _, tc := range []struct {
+		args []string
+		code int
+		out  string
+	}{
+		{[]string{"list"}, 0, "L-npm001"},
+		{[]string{"show", "L-npm001"}, 0, "- Guard: block since 2026-11-30"},
+		{[]string{"doctor"}, 0, "LEARNINGS.md: 1 active"},
+		{[]string{"unblock", "L-npm001"}, 0, "Unblocked L-npm001"},
+		{[]string{"end", "L-npm001", "We", "use", "npm", "now."}, 0, "Ended L-npm001"},
+		{[]string{"show", "L-zzzzzz"}, 1, ""},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(tc.args, strings.NewReader(""), &stdout, &stderr, h.environ); code != tc.code || !strings.Contains(stdout.String(), tc.out) {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", tc.args, code, stdout.String(), stderr.String())
+		}
+	}
+	for _, name := range []string{"list", "show <id>", "end <id> <reason>", "unblock <id>", "doctor"} {
+		if !strings.Contains(usage, "  "+name+" ") {
+			t.Errorf("the usage does not list %q", name)
+		}
 	}
 }

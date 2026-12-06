@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"iter"
 	"os"
 	"path"
 	"regexp"
@@ -326,6 +327,19 @@ var instructionFiles = []string{"CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.
 // .claude/rules, by file and line. Fenced code is skipped, and so is a
 // file that is not text.
 func (p *Project) Instructions() []Finding {
+	var out []Finding
+	seen := map[string]checked{}
+	for name, data := range p.instructions() {
+		out = append(out, p.scan(name, data, seen)...)
+	}
+	return out
+}
+
+// instructions yields the instruction files the project has, by name in
+// order, with what each holds: CLAUDE.md, CLAUDE.local.md,
+// .claude/CLAUDE.md and the .md files under .claude/rules. A file that is
+// not text, or too large, is left out.
+func (p *Project) instructions() iter.Seq2[string, []byte] {
 	files := slices.Clone(instructionFiles)
 	_ = fs.WalkDir(p.root.FS(), ".claude/rules", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -340,16 +354,78 @@ func (p *Project) Instructions() []Finding {
 		return nil
 	})
 	slices.Sort(files)
-	var out []Finding
-	seen := map[string]checked{}
-	for _, name := range files {
-		data, err := p.readFile(name)
-		if err != nil || bytes.IndexByte(data, 0) >= 0 {
-			continue
+	return func(yield func(string, []byte) bool) {
+		for _, name := range files {
+			data, err := p.readFile(name)
+			if err != nil || bytes.IndexByte(data, 0) >= 0 {
+				continue
+			}
+			if !yield(name, data) {
+				return
+			}
 		}
-		out = append(out, p.scan(name, data, seen)...)
 	}
-	return out
+}
+
+// A Line is a line of an instruction file.
+type Line struct {
+	File   string // as Finding names it
+	Number int    // counted from 1
+	// Text is what the line says: without a list marker such as - or 1.,
+	// and with each run of white space made one space.
+	Text string
+}
+
+// FindLine returns the line of an instruction file that says text, as a
+// Line's Text, ignoring letter case, a list marker and how white space is
+// laid out. Lines in fenced code are not rules, and are not found.
+func (p *Project) FindLine(text string) (Line, bool) {
+	want := prose(text)
+	if want == "" {
+		return Line{}, false
+	}
+	for name, data := range p.instructions() {
+		for n, line := range proseLines(data) {
+			if t := prose(line); strings.EqualFold(t, want) {
+				return Line{File: name, Number: n, Text: t}, true
+			}
+		}
+	}
+	return Line{}, false
+}
+
+// listMarker matches the marker of an item of a Markdown list.
+var listMarker = regexp.MustCompile(`^(?:[-*+]|[0-9]{1,9}[.)])\s+`)
+
+// prose returns what line says, as a Line's Text.
+func prose(line string) string {
+	line = strings.Join(strings.Fields(line), " ")
+	return listMarker.ReplaceAllString(line, "")
+}
+
+// proseLines yields the lines of data that are outside fenced code, with
+// their numbers.
+func proseLines(data []byte) iter.Seq2[int, string] {
+	return func(yield func(int, string) bool) {
+		fence := ""
+		sc := bufio.NewScanner(bytes.NewReader(data))
+		sc.Buffer(nil, maxFile+1)
+		for n := 1; sc.Scan(); n++ {
+			line := sc.Text()
+			if mark := fenceMark(line); mark != "" {
+				switch {
+				case fence == "":
+					fence = mark
+				case strings.HasPrefix(mark, fence[:1]) && len(mark) >= len(fence):
+					fence = ""
+				}
+				continue
+			}
+			if fence == "" && !yield(n, line) {
+				return
+			}
+		}
+	}
 }
 
 type checked struct {
@@ -360,23 +436,7 @@ type checked struct {
 // scan returns the findings of one instruction file.
 func (p *Project) scan(name string, data []byte, seen map[string]checked) []Finding {
 	var out []Finding
-	fence := ""
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(nil, maxFile+1)
-	for n := 1; sc.Scan(); n++ {
-		line := sc.Text()
-		if mark := fenceMark(line); mark != "" {
-			switch {
-			case fence == "":
-				fence = mark
-			case strings.HasPrefix(mark, fence[:1]) && len(mark) >= len(fence):
-				fence = ""
-			}
-			continue
-		}
-		if fence != "" {
-			continue
-		}
+	for n, line := range proseLines(data) {
 		for _, ref := range spans(line) {
 			c, ok := seen[ref]
 			if !ok {

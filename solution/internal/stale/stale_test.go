@@ -269,6 +269,20 @@ func FuzzInstructions(f *testing.F) {
 				t.Fatalf("%+v: the reference is not on its line %q, or not in the reason", x, lines[x.Line-1])
 			}
 		}
+		// Each line FindLine finds is a line of the file, holding the
+		// words asked for.
+		for _, want := range lines {
+			got, ok := p.FindLine(want)
+			if !ok {
+				continue
+			}
+			if got.File != "CLAUDE.md" || got.Number < 1 || got.Number > len(lines) {
+				t.Fatalf("FindLine(%q) = %+v: no such line in %q", want, got, md)
+			}
+			if !strings.Contains(strings.Join(strings.Fields(strings.ToLower(lines[got.Number-1])), " "), strings.ToLower(got.Text)) {
+				t.Fatalf("FindLine(%q) = %+v, not on its line %q", want, got, lines[got.Number-1])
+			}
+		}
 	})
 }
 
@@ -277,6 +291,38 @@ func TestPathOf(t *testing.T) {
 		got, ok := stale.PathOf(ref)
 		if got != want || ok != (want != "") {
 			t.Errorf("PathOf(%q) = %q, %v; want %q", ref, got, ok, want)
+		}
+	}
+}
+
+func TestFindLine(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"CLAUDE.md":            "# Shop\n\n- Never run `npm publish` by hand.\n1. Use pnpm.\n\n```\n- Never run `make clean`.\n```\n",
+		".claude/rules/api.md": "Validate bodies   with zod.\n",
+	})
+	p, err := stale.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	for _, tc := range []struct {
+		text string
+		want stale.Line
+		ok   bool
+	}{
+		{"- Never run `npm publish` by hand.", stale.Line{File: "CLAUDE.md", Number: 3, Text: "Never run `npm publish` by hand."}, true},
+		{"never run `npm publish`\n by hand.", stale.Line{File: "CLAUDE.md", Number: 3, Text: "Never run `npm publish` by hand."}, true},
+		{"* Use pnpm.", stale.Line{File: "CLAUDE.md", Number: 4, Text: "Use pnpm."}, true},
+		{"Validate bodies with zod.", stale.Line{File: ".claude/rules/api.md", Number: 1, Text: "Validate bodies with zod."}, true},
+		{"Never run `make clean`.", stale.Line{}, false},
+		{"Never run `npm publish`.", stale.Line{}, false},
+		{"", stale.Line{}, false},
+		{"  - ", stale.Line{}, false},
+	} {
+		got, ok := p.FindLine(tc.text)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("FindLine(%q) = %+v, %v; want %+v, %v", tc.text, got, ok, tc.want, tc.ok)
 		}
 	}
 }

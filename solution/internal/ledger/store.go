@@ -58,6 +58,12 @@ var (
 	ErrUnknownID = errors.New("ledger: no learning in LEARNINGS.md has this id")
 	// ErrEnded is the error for a change to a learning that has ended.
 	ErrEnded = errors.New("ledger: the learning has ended")
+	// ErrBlocked is the error for a change of guard that would lift a
+	// block: only Unblock lifts one.
+	ErrBlocked = errors.New("ledger: the learning's guard is a block, which only the person can lift")
+	// ErrNotBlocked is the error for unblocking a learning whose guard is
+	// not a block.
+	ErrNotBlocked = errors.New("ledger: the learning is not blocked")
 )
 
 // beforeRename is called after a change has written its new file and
@@ -92,6 +98,14 @@ type Store struct {
 	// gitUser asks git for user.name, and now reads the clock.
 	gitUser func(context.Context) (string, error)
 	now     func() time.Time
+
+	// KeepBlocks makes End and Supersede refuse a learning whose guard is
+	// a block, with ErrBlocked, since ending it would lift the block. The
+	// tools Claude calls set it, so that no tool lifts a block; the
+	// person's end and the end conditions leave it unset. The check is
+	// part of the change, under the lock, so a block set by another
+	// session a moment before still holds.
+	KeepBlocks bool
 }
 
 // NewStore returns the store of the project whose root folder is project,
@@ -159,6 +173,9 @@ func (s *Store) End(ctx context.Context, id, reason string) error {
 	return s.change(ctx, func(l *Ledger) ([]string, error) {
 		i, err := find(l, id)
 		if err != nil {
+			return nil, err
+		}
+		if err := s.keep(l.Entries[i]); err != nil {
 			return nil, err
 		}
 		l.Entries[i].Ended = ended
@@ -251,6 +268,9 @@ func (s *Store) Supersede(ctx context.Context, old string, e Entry) (string, err
 		if err != nil {
 			return nil, err
 		}
+		if err := s.keep(l.Entries[i]); err != nil {
+			return nil, err
+		}
 		if err := s.assignID(l, &e); err != nil {
 			return nil, err
 		}
@@ -264,18 +284,70 @@ func (s *Store) Supersede(ctx context.Context, old string, e Entry) (string, err
 	return e.ID, nil
 }
 
-// SetGuard sets the guard of the active learning id to g. The zero Guard
-// takes the guard away. Whether a caller may lift a block is not the
-// store's to decide.
-func (s *Store) SetGuard(ctx context.Context, id string, g Guard) error {
-	return s.change(ctx, func(l *Ledger) ([]string, error) {
+// SetGuard sets the guard of the active learning id to mode. A block is
+// dated today by the store's clock, and a block already in place keeps
+// its date; NoGuard takes the guard away. It never lifts a block: on a
+// blocked learning, any other mode is ErrBlocked, and only Unblock lifts
+// it. A change that changes nothing writes nothing.
+func (s *Store) SetGuard(ctx context.Context, id string, mode GuardMode) error {
+	g := Guard{Mode: mode}
+	if mode == Block {
+		g.Since = DateOf(s.now())
+	}
+	if err := g.check(); err != nil {
+		return &FieldError{Field: "guard", Err: err}
+	}
+	return s.guard(ctx, id, func(old Guard) (Guard, error) {
+		if old.Mode == Block && mode != Block {
+			return old, fmt.Errorf("%w: %s", ErrBlocked, id)
+		}
+		return g, nil
+	})
+}
+
+// keep returns ErrBlocked when the store keeps blocks and e is blocked.
+func (s *Store) keep(e Entry) error {
+	if s.KeepBlocks && e.Guard.Mode == Block {
+		return fmt.Errorf("%w: %s", ErrBlocked, e.ID)
+	}
+	return nil
+}
+
+// Unblock lifts the block of the active learning id: its guard goes back
+// to remind. It is for the person alone, through the program's unblock
+// command: docs/technical-spec.md, "Guards". A learning that is not
+// blocked is ErrNotBlocked.
+func (s *Store) Unblock(ctx context.Context, id string) error {
+	return s.guard(ctx, id, func(old Guard) (Guard, error) {
+		if old.Mode != Block {
+			return old, fmt.Errorf("%w: %s", ErrNotBlocked, id)
+		}
+		return Guard{Mode: Remind}, nil
+	})
+}
+
+// guard changes the guard of the active learning id to what set returns
+// for its guard now, and writes nothing when that is the same.
+func (s *Store) guard(ctx context.Context, id string, set func(Guard) (Guard, error)) error {
+	err := s.change(ctx, func(l *Ledger) ([]string, error) {
 		i, err := find(l, id)
 		if err != nil {
 			return nil, err
 		}
+		g, err := set(l.Entries[i].Guard)
+		if err != nil {
+			return nil, err
+		}
+		if g.Mode == l.Entries[i].Guard.Mode {
+			return nil, errUnchanged
+		}
 		l.Entries[i].Guard = g
 		return nil, nil
 	})
+	if errors.Is(err, errUnchanged) {
+		return nil
+	}
+	return err
 }
 
 // change applies apply to the ledger under the lock, drops the ended

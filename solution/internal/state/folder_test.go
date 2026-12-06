@@ -902,3 +902,30 @@ func TestSessionEnded(t *testing.T) {
 		t.Errorf("an Ended that is no id: %v", err)
 	}
 }
+
+func TestSessions(t *testing.T) {
+	project := t.TempDir()
+	f, _ := folder(t, project)
+	if ids, err := f.Sessions(); err != nil || len(ids) != 0 {
+		t.Fatalf("with no state folder: %v, %v", ids, err)
+	}
+	for _, id := range []string{"s-1", "s-2", "abc_3"} {
+		if err := f.UpdateSession(t.Context(), id, func(s *Session) { s.Cue = true }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(project, ".claude", "continual-learning", "sessions")
+	for name, content := range map[string]string{"notes.txt": "x", "-bad.json": "{}", "x.json.tmp": "{}"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "d.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := f.Sessions()
+	slices.Sort(ids)
+	if err != nil || !slices.Equal(ids, []string{"abc_3", "s-1", "s-2"}) {
+		t.Errorf("Sessions = %v, %v", ids, err)
+	}
+}

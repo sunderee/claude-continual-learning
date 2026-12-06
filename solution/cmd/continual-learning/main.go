@@ -6,12 +6,23 @@
 //
 //	continual-learning <command>
 //
-// The commands are:
+// Claude Code runs these commands:
 //
 //	hook      answer one Claude Code hook event, read from stdin
 //	mcp       serve the plugin's tools to Claude Code on stdin and stdout
-//	version   print the release version
-//	help      print this help
+//
+// The person runs these, in a terminal, in the project's folder:
+//
+//	list                 list the learnings of LEARNINGS.md
+//	show <id>            show one learning, as the ledger writes it
+//	end <id> <reason>    end a learning, a blocked one too, for the reason given
+//	unblock <id>         lift the block of a learning's guard: back to remind
+//	doctor               check the ledger, the instruction files, git and the state folder
+//	version              print the release version
+//	help                 print this help
+//
+// Claude may run list, show, doctor and version, but not end or unblock:
+// a hook refuses them, since they end a learning or lift a block.
 package main
 
 import (
@@ -23,6 +34,7 @@ import (
 	"strings"
 
 	"github.com/sunderee/claude-continual-learning/solution"
+	"github.com/sunderee/claude-continual-learning/solution/internal/cli"
 	"github.com/sunderee/claude-continual-learning/solution/internal/hook"
 	"github.com/sunderee/claude-continual-learning/solution/internal/state"
 	"github.com/sunderee/claude-continual-learning/solution/internal/tools"
@@ -30,11 +42,13 @@ import (
 
 const usage = `Usage: continual-learning <command>
 
-Commands:
-  hook      answer one Claude Code hook event, read from stdin
-  mcp       serve the plugin's tools to Claude Code on stdin and stdout
-  version   print the release version
-  help      print this help
+Commands Claude Code runs:
+  hook                 answer one Claude Code hook event, read from stdin
+  mcp                  serve the plugin's tools to Claude Code on stdin and stdout
+
+Commands for you, in the project's folder:
+` + cli.Commands + `  version              print the release version
+  help                 print this help
 `
 
 func main() {
@@ -72,10 +86,24 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, environ []str
 		}
 		return 0
 	default:
+		if cli.Is(command) {
+			return runPerson(args, stdout, stderr, environ)
+		}
 		// %q keeps escape sequences and newlines in the name from reaching the terminal raw.
 		fmt.Fprintf(stderr, "continual-learning: unknown command %q\n\n%s", command, usage)
 		return 2
 	}
+}
+
+// runPerson carries out one of the person's commands, for the project
+// that holds the working folder, and returns the exit code.
+func runPerson(args []string, stdout, stderr io.Writer, environ []string) int {
+	dir, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintf(stderr, "continual-learning: %v\n", err)
+		return 1
+	}
+	return cli.Run(context.Background(), args, dir, environ, stdout, stderr)
 }
 
 // runHook answers one hook event. A hook must never break a session, so it

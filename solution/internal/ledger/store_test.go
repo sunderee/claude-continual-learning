@@ -214,8 +214,8 @@ func supersede(id string, e ledger.Entry) operation {
 	return func(ctx context.Context, s *ledger.Store) (string, error) { return s.Supersede(ctx, id, e) }
 }
 
-func setGuard(id string, g ledger.Guard) operation {
-	return func(ctx context.Context, s *ledger.Store) (string, error) { return "", s.SetGuard(ctx, id, g) }
+func setGuard(id string, mode ledger.GuardMode) operation {
+	return func(ctx context.Context, s *ledger.Store) (string, error) { return "", s.SetGuard(ctx, id, mode) }
 }
 
 // everyOperation returns an operation of each kind, each on L-t6w3j8, an
@@ -225,7 +225,7 @@ func everyOperation() map[string]operation {
 		"Add":       add(rule()),
 		"End":       end("L-t6w3j8", "the team dropped down migrations"),
 		"Supersede": supersede("L-t6w3j8", rule()),
-		"SetGuard":  setGuard("L-t6w3j8", ledger.Guard{Mode: ledger.Remind}),
+		"SetGuard":  setGuard("L-t6w3j8", ledger.Remind),
 	}
 }
 
@@ -305,17 +305,21 @@ func TestOperations(t *testing.T) {
 			s := replaceOnce(t, base, dateFns+"\n", temporalBlock+"\n")
 			return replaceOnce(t, s, "## Ended\n\n", "## Ended\n\n"+dateFns+"- Ended: 2026-12-06, superseded by L-a1b2c3\n\n")
 		}},
-		{"SetGuard to block", setGuard("L-k7q2m9", ledger.Guard{Mode: ledger.Block, Since: today}), "", func(t *testing.T) string {
+		{"SetGuard to block", setGuard("L-k7q2m9", ledger.Block), "", func(t *testing.T) string {
 			t.Helper()
 			return replaceOnce(t, base, "- Guard: remind\n- Refs: `src/web/pricing/`\n", "- Guard: block since 2026-12-06\n- Refs: `src/web/pricing/`\n")
 		}},
-		{"SetGuard on a learning with none", setGuard("L-2v9c4x", ledger.Guard{Mode: ledger.Remind}), "", func(t *testing.T) string {
+		{"SetGuard on a learning with none", setGuard("L-2v9c4x", ledger.Remind), "", func(t *testing.T) string {
 			t.Helper()
 			return replaceOnce(t, base, dateFns, dateFns+"- Guard: remind\n")
 		}},
-		{"SetGuard to none", setGuard("L-p4n8r2", ledger.Guard{}), "", func(t *testing.T) string {
+		{"SetGuard to none", setGuard("L-k7q2m9", ledger.NoGuard), "", func(t *testing.T) string {
 			t.Helper()
-			return replaceOnce(t, base, "- Guard: block since 2026-12-06\n", "")
+			return replaceOnce(t, base, "- Guard: remind\n- Refs: `src/web/pricing/`\n", "- Refs: `src/web/pricing/`\n")
+		}},
+		{"Unblock", func(ctx context.Context, s *ledger.Store) (string, error) { return "", s.Unblock(ctx, "L-p4n8r2") }, "", func(t *testing.T) string {
+			t.Helper()
+			return replaceOnce(t, base, "- Guard: block since 2026-12-06\n", "- Guard: remind\n")
 		}},
 		{"End the last active learning", end("L-h3r7y5", "the audit is done"), "", func(t *testing.T) string {
 			t.Helper()
@@ -356,7 +360,7 @@ func TestChangesInTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := newStore(dir).SetGuard(ctx, second, ledger.Guard{Mode: ledger.Remind}); err != nil {
+	if err := newStore(dir).SetGuard(ctx, second, ledger.Remind); err != nil {
 		t.Fatal(err)
 	}
 	if err := newStore(dir).End(ctx, second, "the project dropped dates"); err != nil {
@@ -481,7 +485,7 @@ func TestEndedListIsCapped(t *testing.T) {
 			want = append(want, endedName(i))
 		}
 		dir := newProject(t, endedFile(t, dates))
-		if err := newStore(dir).SetGuard(ctx, "L-active", ledger.Guard{Mode: ledger.Remind}); err != nil {
+		if err := newStore(dir).SetGuard(ctx, "L-active", ledger.Remind); err != nil {
 			t.Fatal(err)
 		}
 		if got := endedIDs(t, dir); !slices.Equal(got, want) {
@@ -547,7 +551,7 @@ func TestUnreadableFileIsNotChanged(t *testing.T) {
 func TestUnknownAndEndedIDs(t *testing.T) {
 	base := everyForm(t)
 	ended := "a test ended it"
-	remind := ledger.Guard{Mode: ledger.Remind}
+	remind := ledger.Remind
 	for _, tc := range []struct {
 		name string
 		op   operation
@@ -611,9 +615,7 @@ func TestInvalidChangesAreRefused(t *testing.T) {
 		{"a superseding learning with an id", supersede("L-t6w3j8", with(func(e *ledger.Entry) { e.ID = "L-mine01" })), ""},
 		{"a superseding learning that has ended", supersede("L-t6w3j8", with(func(e *ledger.Entry) { e.Ended = ledger.Ended{On: today, Reason: "it ended"} })), ""},
 		{"a superseding learning with a control character", supersede("L-t6w3j8", with(func(e *ledger.Entry) { e.Why = "a\x00b" })), "why"},
-		{"block with no date", setGuard("L-t6w3j8", ledger.Guard{Mode: ledger.Block}), "guard"},
-		{"remind with a date", setGuard("L-t6w3j8", ledger.Guard{Mode: ledger.Remind, Since: today}), "guard"},
-		{"an unknown guard", setGuard("L-t6w3j8", ledger.Guard{Mode: "warn"}), "guard"},
+		{"an unknown guard", setGuard("L-t6w3j8", "warn"), "guard"},
 		{"an end with no reason", end("L-t6w3j8", ""), "ended"},
 		{"an end with a reason of spaces", end("L-t6w3j8", "  "), "ended"},
 		{"an end with a reason too long", end("L-t6w3j8", strings.Repeat("r", 489)), "ended"},
@@ -1094,5 +1096,101 @@ func TestNotAFile(t *testing.T) {
 	}
 	if info, err := os.Lstat(path); err != nil || !info.IsDir() {
 		t.Errorf("LEARNINGS.md is now %v, %v", info, err)
+	}
+}
+
+// TestSetGuard: the store dates a block by its own clock, keeps the date
+// of a block already in place, lifts it only when told to, and writes
+// nothing when nothing changes.
+func TestSetGuard(t *testing.T) {
+	ctx := t.Context()
+	const pricing = "- Refs: `src/web/pricing/`\n"
+	dir := newProject(t, replaceOnce(t, everyForm(t), "- Guard: remind\n"+pricing, "- Guard: block since 2026-11-10\n"+pricing))
+	file := filepath.Join(dir, ledger.File)
+	same := func(op string, mode ledger.GuardMode, want string) {
+		t.Helper()
+		before, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := newStore(dir).SetGuard(ctx, "L-k7q2m9", mode); err != nil {
+			t.Fatalf("%s: %v", op, err)
+		}
+		after, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(before, after) {
+			t.Errorf("%s rewrote the file, though nothing changed", op)
+		}
+		if !strings.Contains(ledgerIn(t, dir), want) {
+			t.Errorf("%s: LEARNINGS.md does not hold %q", op, want)
+		}
+	}
+	same("block on a block", ledger.Block, "- Guard: block since 2026-11-10\n"+pricing)
+
+	// Only Unblock lifts a block.
+	before := ledgerIn(t, dir)
+	for _, mode := range []ledger.GuardMode{ledger.Remind, ledger.NoGuard} {
+		if err := newStore(dir).SetGuard(ctx, "L-k7q2m9", mode); !errors.Is(err, ledger.ErrBlocked) {
+			t.Errorf("SetGuard to %q on a block gave %v, want ErrBlocked", mode, err)
+		}
+	}
+	if ledgerIn(t, dir) != before {
+		t.Error("SetGuard lifted a block")
+	}
+	if err := newStore(dir).Unblock(ctx, "L-k7q2m9"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ledgerIn(t, dir); !strings.Contains(got, "- Guard: remind\n"+pricing) {
+		t.Errorf("Unblock did not lift the block:\n%s", got)
+	}
+	same("remind on a reminder", ledger.Remind, "- Guard: remind\n"+pricing)
+	if err := newStore(dir).Unblock(ctx, "L-k7q2m9"); !errors.Is(err, ledger.ErrNotBlocked) {
+		t.Errorf("Unblock of a reminder gave %v, want ErrNotBlocked", err)
+	}
+	for _, id := range []string{"L-zzzzzz", "L-q1z5n0"} {
+		if err := newStore(dir).Unblock(ctx, id); !errors.Is(err, ledger.ErrUnknownID) && !errors.Is(err, ledger.ErrEnded) {
+			t.Errorf("Unblock of %s gave %v", id, err)
+		}
+	}
+
+	if err := newStore(dir).SetGuard(ctx, "L-k7q2m9", ledger.Block); err != nil {
+		t.Fatal(err)
+	}
+	if got := ledgerIn(t, dir); !strings.Contains(got, "- Guard: block since 2026-12-06\n"+pricing) {
+		t.Errorf("a new block is not dated today by the store:\n%s", got)
+	}
+}
+
+// TestKeepBlocks: a store that keeps blocks, as the tools' does, refuses
+// to end or supersede a blocked learning and changes nothing; it ends one
+// in remind mode. A store that does not, as the person's end, ends a
+// blocked one.
+func TestKeepBlocks(t *testing.T) {
+	ctx := t.Context()
+	const pricing = "- Refs: `src/web/pricing/`\n"
+	dir := newProject(t, replaceOnce(t, everyForm(t), "- Guard: remind\n"+pricing, "- Guard: block since 2026-11-10\n"+pricing))
+	keeping := newStore(dir, "L-new001")
+	keeping.KeepBlocks = true
+	before := ledgerIn(t, dir)
+	if err := keeping.End(ctx, "L-k7q2m9", "The person said so."); !errors.Is(err, ledger.ErrBlocked) || !strings.Contains(err.Error(), "L-k7q2m9") {
+		t.Errorf("End of a block gave %v, want ErrBlocked naming it", err)
+	}
+	if _, err := keeping.Supersede(ctx, "L-k7q2m9", temporal()); !errors.Is(err, ledger.ErrBlocked) {
+		t.Errorf("Supersede of a block gave %v, want ErrBlocked", err)
+	}
+	if ledgerIn(t, dir) != before {
+		t.Error("a store that keeps blocks changed a blocked learning")
+	}
+	if err := newStore(dir).End(ctx, "L-k7q2m9", "The person said so."); err != nil {
+		t.Errorf("the person's End of a block: %v", err)
+	}
+
+	reminded := newProject(t, everyForm(t))
+	keeping = newStore(reminded, "L-new001")
+	keeping.KeepBlocks = true
+	if _, err := keeping.Supersede(ctx, "L-k7q2m9", temporal()); err != nil {
+		t.Errorf("Supersede of a learning in remind mode: %v", err)
 	}
 }

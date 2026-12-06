@@ -90,15 +90,16 @@ func (d *deliverer) give(ctx context.Context, session, header string, es []ledge
 	return text, nil
 }
 
-// forget lets the learnings given in session come again, after Claude
-// Code compacted or cleared its context. A session without a file is
-// left without one.
+// forget lets the learnings given in session come again, and the guards'
+// reminders, after Claude Code compacted or cleared its context: a call
+// Claude makes without the reminder in its context is reminded again,
+// not taken for a breach. A session without a file is left without one.
 func (d *deliverer) forget(ctx context.Context, session string) error {
 	s, err := d.folder.Session(ctx, session)
-	if err != nil || len(s.Delivered) == 0 {
+	if err != nil || len(s.Delivered) == 0 && len(s.Reminded) == 0 {
 		return err
 	}
-	return d.folder.UpdateSession(ctx, session, func(s *state.Session) { s.Delivered = nil })
+	return d.folder.UpdateSession(ctx, session, func(s *state.Session) { s.Delivered, s.Reminded = nil, nil })
 }
 
 // inputText returns the text field name of a tool call's input, or ""
@@ -208,7 +209,8 @@ func (d *deliverer) command(ctx context.Context, e *hook.PreToolUse) (string, er
 	if strings.TrimSpace(cmd) == "" {
 		return "", nil
 	}
+	// A guarded learning comes with its guard's reminder instead.
+	es := slices.DeleteFunc(d.scoped(ledger.Commands, scope.SplitLine(cmd).Matches), func(e ledger.Entry) bool { return e.Guard.Mode != ledger.NoGuard })
 	return d.give(ctx, e.SessionID, "Stopped once, before this command, to give you the learnings from LEARNINGS.md that apply to it. "+
-		"Take them into account; if the command still fits, run it again, and it will not be stopped again in this session.",
-		d.scoped(ledger.Commands, scope.SplitLine(cmd).Matches))
+		"Take them into account; if the command still fits, run it again, and it will not be stopped again in this session.", es)
 }

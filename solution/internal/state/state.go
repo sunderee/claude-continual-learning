@@ -9,6 +9,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -108,6 +109,8 @@ var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 type Session struct {
 	// Reminded holds the ids of the rules whose guard reminder was given.
 	Reminded []string `json:"reminded,omitempty"`
+	// RemindedAt is when the last of them was given.
+	RemindedAt time.Time `json:"reminded_at,omitzero"`
 	// Delivered holds the ids of the learnings already given to Claude.
 	Delivered []string `json:"delivered,omitempty"`
 	// Cue is set when a prompt had cues of a decision or a correction.
@@ -165,6 +168,37 @@ func (f *Folder) UpdateSession(ctx context.Context, id string, change func(*Sess
 	}
 	_, err = update(ctx, f, name, change)
 	return err
+}
+
+// Sessions returns the ids of the sessions that have a file, in no
+// order. A file whose name is no session id is left out, and a state
+// folder that does not exist has none.
+func (f *Folder) Sessions() ([]string, error) {
+	dir, err := openDir(f.project, false)
+	if err != nil || dir == nil {
+		return nil, err
+	}
+	defer dir.Close()
+	sessions, err := dir.Open("sessions")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("state: %w", err)
+	}
+	entries, err := sessions.ReadDir(-1)
+	_ = sessions.Close() // read only: the entries are all it gave
+	if err != nil {
+		return nil, fmt.Errorf("state: %w", err)
+	}
+	var ids []string
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".json")
+		if ok && e.Type().IsRegular() && validID.MatchString(id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 // PruneSessions removes the files in sessions/ that have not changed for
