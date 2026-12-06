@@ -357,9 +357,9 @@ How it reads a shell command. `internal/shellcmd` splits a line into simple comm
 For each command, `internal/protect` finds the files it writes or removes:
 
 - the target of each redirect that writes, such as `>`, `>>`, `>|` or `&>`;
-- the files of commands that change files: `tee`, `cp`, `mv`, `install`, `rsync`, `scp`, `ln`, `rm`, `rmdir`, `unlink`, `shred`, `trash`, `dd of=`, `sed -i`, `perl -i`, `awk -i inplace`, `sort -o`, the second file of `uniq`, the starting points of `find` with `-delete` or `-exec`, and the files of the command `-exec` runs;
+- the files of commands that change files: `tee`, `cp`, `mv`, `install`, `rsync`, `scp`, `ln`, `rm`, `rmdir`, `unlink`, `shred`, `trash`, `dd of=`, `sed -i`, `awk -i inplace`, `sort -o`, the second file of `uniq`, the starting points of `find` with `-delete` or `-exec`, and the files of the command `-exec` runs;
 - the files of `git checkout`, `git restore` (but not of `--staged` alone), `git rm`, `git mv` and `git clean` (but not with `-n`), from the folder `git -C` gives;
-- every word of a command not known to only read, and the value after `=` in each of its options. `cat`, `grep`, `ls`, `echo` and 68 other commands are known to only read, and so is `sed` without `-i`. Any other git command, such as `git add` or `git commit`, is taken to change no file it names.
+- every word of a command not known to only read, such as `perl` or `python3`, and the value after `=` in each of its options. `cat`, `grep`, `ls`, `echo` and 68 other commands are known to only read, and so is `sed` without `-i`. Any other git command, such as `git add` or `git commit`, is taken to change no file it names.
 
 It refuses a command that writes or removes the ledger or anything in the state folder, or that removes or moves the project, a folder above it, or its `.claude` folder. A command that writes to an instruction file has its whole line put through the secret check. A line with more than 10,000 commands or 10,000 words, or a command after more than 64 changes of folder, is refused as too long to check. These limits keep the check inside the hook's second: on 3 MiB lines it takes at most 161 ms on the development Mac.
 

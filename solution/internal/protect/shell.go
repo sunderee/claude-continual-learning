@@ -262,17 +262,15 @@ func copies(name string, args []shellcmd.Word, sources how) []use {
 }
 
 // inside returns the word for the file src would become inside the
-// folder dir. A src named when the command runs still has a known last
-// name, as in "$d/LEARNINGS.md", when that name holds no expansion; a *,
-// ? or [ in it is then taken for a glob.
+// folder dir. A src named when the command runs keeps its last name, as in
+// "$d/LEARNINGS.md", and a *, ? or [ in that name is taken for a glob. A
+// last name that holds an expansion itself, such as $f, is compared as it
+// is written, and so matches no protected name.
 func inside(dir, src shellcmd.Word) (shellcmd.Word, bool) {
 	if dir.Dynamic {
 		return shellcmd.Word{}, false
 	}
 	base := path.Base(strings.TrimRight(src.Text, "/"))
-	if src.Dynamic && strings.ContainsAny(base, "$`{}()~") {
-		return shellcmd.Word{}, false
-	}
 	w := shellcmd.Word{Text: strings.TrimRight(dir.Text, "/") + "/" + base, Home: dir.Home}
 	switch {
 	case src.Dynamic && strings.ContainsAny(base, "*?["):

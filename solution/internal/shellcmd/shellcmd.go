@@ -146,8 +146,10 @@ func (p *parser) simple() (args []Word, redirects []Redirect, end token) {
 		case tWord:
 			args = append(args, t.word)
 		case tRedirect:
+			// A target written as a number before a redirection, as in
+			// >2>x, is a syntax error in bash: it ends the command here.
 			target := p.next()
-			if target.kind != tWord && target.kind != tNumber {
+			if target.kind != tWord {
 				return args, redirects, target // the redirection has no target
 			}
 			if r, ok := p.redirect(t.op, target.word, target.quoted); ok {
