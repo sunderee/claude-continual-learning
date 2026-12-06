@@ -55,6 +55,7 @@ func TestHasCue(t *testing.T) {
 		{"Explain this code:\n```\n// never call this twice\nif always { run() }\n```", false},
 		// A question mark ends the question, whatever the words before it.
 		{"Should we always use Array.from here?", false},
+		{"Should we never use it?!", false},
 	} {
 		if got := capture.HasCue(tc.prompt); got != tc.want {
 			t.Errorf("HasCue(%q) = %v, want %v", tc.prompt, got, tc.want)
