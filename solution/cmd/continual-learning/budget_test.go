@@ -135,11 +135,11 @@ func TestSessionStartBudget(t *testing.T) {
 	}
 }
 
-// TestSessionStartReachesEveryBranch: with more branch conditions than
+// TestEveryBranchInTheSessionStartBudget: with more branch conditions than
 // git has time for in one check, each session start checks another
 // share, so after a few every merged branch has ended its learning, even
 // those after many that are not met, and no start takes long.
-func TestSessionStartReachesEveryBranch(t *testing.T) {
+func TestEveryBranchInTheSessionStartBudget(t *testing.T) {
 	h := newHooks(t, "Sam")
 	h.repoWithMergedBranch()
 	h.git("switch", "-q", "-c", "wip")
