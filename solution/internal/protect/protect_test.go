@@ -489,6 +489,9 @@ func TestLargeInputBudget(t *testing.T) {
 		{"Bash", map[string]any{"command": strings.Repeat("cd -; cd sub; rm x;", 3<<20/19)}},
 		{"Bash", map[string]any{"command": strings.Repeat("(cd sub; rm x); ", 3<<20/16)}},
 		{"Bash", map[string]any{"command": "rm " + strings.Repeat("x", 3<<20)}},
+		{"Bash", map[string]any{"command": strings.Repeat("eval ", 3<<20/5) + "rm LEARNINGS.md"}},
+		{"Bash", map[string]any{"command": strings.Repeat("cat <<A ", 3<<20/8) + "\n"}},
+		{"Bash", map[string]any{"command": strings.Repeat("bash -c ", 3<<20/8) + "'rm LEARNINGS.md'"}},
 		{"Bash", map[string]any{"command": "cat <<EOF > notes.md\n" + strings.Repeat("Use pnpm, never npm.\n", 3<<20/21) + "EOF"}},
 	} {
 		in := input(t, tt.input)
