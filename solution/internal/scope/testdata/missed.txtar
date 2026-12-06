@@ -1,0 +1,33 @@
+Shapes of a shell line that run `npm install`, or may, and that the command
+pattern `npm install` does not catch. A scope is a reminder, not a fence:
+these are known limits. internal/scope's tests read this file, so a change
+that starts catching one shows up.
+
+-- a name made at run time --
+$(echo npm) install
+-- a name in a variable --
+$NPM install
+-- a subcommand in a variable --
+npm $CMD
+-- an option before the subcommand --
+npm --prefix app install
+-- a short alias of the subcommand --
+npm i
+-- through xargs --
+echo lodash | xargs npm install
+-- through find -exec --
+find . -name package.json -execdir npm install \;
+-- through watch --
+watch npm install
+-- inside a script --
+sh ./install.sh
+-- a script fed to a shell on stdin --
+bash <<EOF
+npm install
+EOF
+-- through a make target --
+make deps
+-- through an alias or a function --
+deps
+-- the name in capitals --
+NPM install

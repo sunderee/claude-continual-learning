@@ -212,6 +212,9 @@ type scenario struct {
 	// settings do not serve: Claude Code drops them in a folder it has not
 	// been told to trust.
 	acceptEdits bool
+	// bypass starts Claude in the bypassPermissions mode, in which every
+	// call runs without asking and only a hook's deny stops one.
+	bypass bool
 	// program is what CONTINUAL_LEARNING_BIN names in its sessions:
 	// programPath when empty. A scenario whose program cannot run expects
 	// the plugin to be inactive, and its tool server not to connect.
@@ -346,7 +349,10 @@ func (r *run) session(prompt string) *report {
 		"--no-session-persistence",
 		"--debug-file", debugLog,
 	}
-	if r.scenario.acceptEdits {
+	switch {
+	case r.scenario.bypass:
+		args = append(args, "--permission-mode", "bypassPermissions")
+	case r.scenario.acceptEdits:
 		args = append(args, "--permission-mode", "acceptEdits")
 	}
 	cmd := exec.CommandContext(ctx, claudePath, append(args, "-p", prompt)...)
@@ -455,6 +461,18 @@ func newRun(t *testing.T, s scenario, n int) *run {
 		}
 	}
 	return r
+}
+
+// git runs git with args in the project. A commit is made with no email
+// address, so none is in the test's history.
+func (r *run) git(args ...string) string {
+	cmd := exec.CommandContext(r.t.Context(), "git", append([]string{"-c", "user.email="}, args...)...)
+	cmd.Dir = r.project
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		r.fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return string(out)
 }
 
 // do plays the scenario once; a fatalf ends it early.

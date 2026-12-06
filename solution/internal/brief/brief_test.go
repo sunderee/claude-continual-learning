@@ -207,3 +207,44 @@ func TestSessionStartLineBreaks(t *testing.T) {
 		}
 	}
 }
+
+func TestDelivery(t *testing.T) {
+	es := []ledger.Entry{scoped("L-p4th01", ledger.Paths, "src/api/**"), scoped("L-p4th02", ledger.Paths, "src/**")}
+	text := brief.Delivery("Learnings for src/api/users.ts:", es)
+	lines := strings.Split(text, "\n")
+	if len(lines) != 3 || lines[0] != "Learnings for src/api/users.ts:" {
+		t.Fatalf("Delivery gave %q, want the header and a line for each", text)
+	}
+	for i, id := range []string{"L-p4th01", "L-p4th02"} {
+		if !strings.HasPrefix(lines[i+1], "- "+id+" (decision, said by Ana on 2026-11-20): Scoped to ") || !strings.Contains(lines[i+1], "Why: moment.js") {
+			t.Errorf("line %d is %q", i+1, lines[i+1])
+		}
+	}
+}
+
+// TestDeliveryCap: for statements of many lengths, a delivery stays under
+// the cap and ends by counting the learnings it left out.
+func TestDeliveryCap(t *testing.T) {
+	for n := 50; n <= ledger.MaxText; n += 7 {
+		var es []ledger.Entry
+		for i := range 200 {
+			e := decision(fmt.Sprintf("L-%06d", i), strings.Repeat("s", n))
+			e.Why = strings.Repeat("w", n)
+			es = append(es, e)
+		}
+		text := brief.Delivery(strings.Repeat("h", 2*brief.MaxLine), es)
+		if got := utf8.RuneCountInString(text); got > brief.MaxRunes {
+			t.Fatalf("statements of %d characters: the delivery is %d characters, over %d", n, got, brief.MaxRunes)
+		}
+		for line := range strings.Lines(text) {
+			if got := utf8.RuneCountInString(line); got > brief.MaxLine+1 {
+				t.Fatalf("statements of %d characters: a line of %d characters", n, got)
+			}
+		}
+		listed := strings.Count(text, "\n- L-")
+		lines := strings.Split(text, "\n")
+		if want := fmt.Sprintf("%d more learnings not listed here; recall finds them.", 200-listed); listed < 10 || lines[len(lines)-1] != want {
+			t.Fatalf("statements of %d characters: %d listed, and the last line is %q, want %q", n, listed, lines[len(lines)-1], want)
+		}
+	}
+}

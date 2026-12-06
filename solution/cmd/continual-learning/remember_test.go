@@ -19,8 +19,10 @@ type hookAnswer struct {
 	Decision           string `json:"decision"`
 	Reason             string `json:"reason"`
 	HookSpecificOutput struct {
-		HookEventName     string `json:"hookEventName"`
-		AdditionalContext string `json:"additionalContext"`
+		HookEventName            string `json:"hookEventName"`
+		AdditionalContext        string `json:"additionalContext"`
+		PermissionDecision       string `json:"permissionDecision"`
+		PermissionDecisionReason string `json:"permissionDecisionReason"`
 	} `json:"hookSpecificOutput"`
 }
 
@@ -47,7 +49,13 @@ func newHooks(t *testing.T, name string) *hooks {
 // session_id, and returns what the hook printed and its answer decoded.
 func (h *hooks) send(event, fields string) (string, hookAnswer) {
 	h.t.Helper()
-	input := `{"hook_event_name":"` + event + `","session_id":"s-1","cwd":` + quote(h.project) + fields + `}`
+	return h.sendIn("s-1", event, fields)
+}
+
+// sendIn is send in the session id.
+func (h *hooks) sendIn(session, event, fields string) (string, hookAnswer) {
+	h.t.Helper()
+	input := `{"hook_event_name":"` + event + `","session_id":"` + session + `","cwd":` + quote(h.project) + fields + `}`
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"hook"}, strings.NewReader(input), &stdout, &stderr, h.environ); code != 0 || stderr.Len() > 0 {
 		h.t.Fatalf("%s: exit %d, stderr %q", event, code, stderr.String())

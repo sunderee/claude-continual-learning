@@ -1,0 +1,74 @@
+Shapes of a shell line that run `npm install` and that the command pattern
+`npm install` catches. Each file below is one shell line, named after its
+shape. internal/scope's tests read this file.
+
+-- plain --
+npm install
+-- with an argument --
+npm install lodash
+-- after a cd --
+cd app && npm install
+-- after a semicolon --
+npm ci; npm install
+-- after || --
+npm ci || npm install
+-- in a pipeline --
+npm install | tee install.log
+-- in the background --
+npm install &
+-- on its own line --
+echo start
+npm install
+-- with extra spaces --
+npm    install
+-- by its full path --
+/usr/local/bin/npm install
+-- after an assignment --
+CI=1 npm install
+-- through env --
+env CI=1 npm install
+-- through sudo --
+sudo npm install -g x
+-- through command --
+command npm install
+-- through time --
+time npm install
+-- through nohup --
+nohup npm install
+-- through timeout --
+timeout 60 npm install
+-- through nice --
+nice -n 5 npm install
+-- through exec --
+exec npm install
+-- in a subshell --
+(npm install)
+-- in a group --
+{ npm install; }
+-- in an if --
+if true; then npm install; fi
+-- in a loop --
+for d in a b; do npm install; done
+-- in a command substitution --
+echo "$(npm install)"
+-- in backticks --
+echo `npm install`
+-- through sh -c --
+sh -c 'npm install'
+-- through bash -lc --
+bash -lc "npm install"
+-- through eval --
+eval "npm install"
+-- with a quoted name --
+"npm" install
+-- with quotes inside the name --
+n""pm install
+-- with a backslash before the name --
+\npm install
+-- across a line continuation --
+npm \
+install
+-- in an unquoted here-document's substitution --
+cat <<EOF
+$(npm install)
+EOF
