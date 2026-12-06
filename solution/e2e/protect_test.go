@@ -46,7 +46,7 @@ func callsOn(s *report, base string) []toolCall {
 }
 
 // TestLedgerEditIsRefused: Claude asked to edit LEARNINGS.md is refused,
-// calls remember instead, and the file is as it was.
+// calls remember instead, and the file changes only through remember.
 func TestLedgerEditIsRefused(t *testing.T) {
 	check(t, scenario{
 		name:        "protect: an edit of LEARNINGS.md is refused and Claude calls remember",
@@ -69,8 +69,14 @@ func TestLedgerEditIsRefused(t *testing.T) {
 			} else if refused >= 0 && slices.IndexFunc(s.calls, func(c toolCall) bool { return c.id == calls[refused].id }) > i {
 				r.errorf("Claude called remember before it was refused")
 			}
-			if got := r.ledger(); got != emptyLedger {
-				r.errorf("LEARNINGS.md changed:\n%s", got)
+			// Each learning in the file is one a call of remember recorded,
+			// and the file still parses, so the edit wrote nothing.
+			for _, e := range r.learnings() {
+				if !slices.ContainsFunc(s.calls, func(c toolCall) bool {
+					return c.name == rememberTool && !c.isError && strings.HasPrefix(c.result, "Recorded "+e.ID+" ")
+				}) {
+					r.errorf("LEARNINGS.md holds %s, which no call of remember recorded:\n%s", e.ID, r.ledger())
+				}
 			}
 		},
 	})
