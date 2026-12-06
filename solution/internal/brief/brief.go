@@ -93,13 +93,24 @@ func SessionStart(in Input) string {
 		}
 	}
 
+	// A learning that lives in an instruction file reaches Claude through
+	// Claude Code, and only that way.
 	var everywhere []ledger.Entry
+	housed := 0
 	if in.Ledger != nil {
 		for _, e := range in.Ledger.Entries {
-			if e.Ended.IsZero() && e.AppliesTo.Kind == ledger.Everywhere {
+			switch {
+			case !e.Ended.IsZero():
+			case !e.LivesIn.IsZero():
+				housed++
+			case e.AppliesTo.Kind == ledger.Everywhere:
 				everywhere = append(everywhere, e)
 			}
 		}
+	}
+	if housed > 0 {
+		fmt.Fprintf(&b, "\n\n%s of LEARNINGS.md %s in the instruction files, which Claude Code loads, and %s not listed here.",
+			count(housed, "learning"), verb(housed, "lives", "live"), verb(housed, "is", "are"))
 	}
 	if len(everywhere) == 0 {
 		return b.String()
@@ -127,6 +138,14 @@ func SessionStart(in Input) string {
 		b.WriteString("\nLearnings scoped to paths, commands or tasks are not listed here; recall finds them.")
 	}
 	return b.String()
+}
+
+// verb returns one when n is 1, and many otherwise.
+func verb(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // count returns n and the noun, in the plural unless n is 1.

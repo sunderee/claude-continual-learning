@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/brief"
-	"github.com/sunderee/claude-continual-learning/solution/internal/gitx"
+	"github.com/sunderee/claude-continual-learning/solution/internal/instr"
 	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
 	"github.com/sunderee/claude-continual-learning/solution/internal/scrub"
 	"github.com/sunderee/claude-continual-learning/solution/internal/stale"
@@ -276,77 +276,30 @@ func (en *ender) tell(ctx context.Context, session string) (string, error) {
 
 // staleNotices returns the brief's notices for the active learnings whose
 // Refs name what no longer exists, and for the lines of the instruction
-// files that do. A path git ignores is made locally, as .env is, so it is
-// not flagged; outside a repository, git cannot tell, and it is.
+// files that do, as instr.StaleRefs finds them.
 func staleNotices(ctx context.Context, project string, environ []string, l *ledger.Ledger) []string {
 	p, err := stale.Open(project)
 	if err != nil {
 		return nil
 	}
 	defer p.Close()
-	type gone struct {
-		e   ledger.Entry
-		ref string
-		why string
-	}
-	var refs []gone
-	var paths []string
-	if l != nil {
-		for _, e := range l.Entries {
-			if !e.Ended.IsZero() {
-				continue
-			}
-			for _, ref := range e.Refs {
-				if why, ok := p.Check(ref); ok {
-					refs = append(refs, gone{e, ref, why})
-					if path, ok := stale.PathOf(ref); ok {
-						paths = append(paths, path)
-					}
-				}
-			}
-		}
-	}
-	findings := p.Instructions()
-	for _, f := range findings {
-		if path, ok := stale.PathOf(f.Ref); ok {
-			paths = append(paths, path)
-		}
-	}
-	ignored := map[string]bool{}
-	if len(paths) > 0 {
-		ctx, cancel := context.WithTimeout(ctx, ignoreBudget)
-		defer cancel()
-		if got, err := gitx.Ignored(ctx, project, environ, paths); err == nil {
-			ignored = got
-		}
-	}
-	isIgnored := func(ref string) bool {
-		path, ok := stale.PathOf(ref)
-		return ok && ignored[path]
-	}
-
-	var ns []string
-	flagged := map[string]bool{}
-	for _, g := range refs {
-		if flagged[g.e.ID] || isIgnored(g.ref) {
+	var ns, lines []string
+	for _, f := range instr.StaleRefs(ctx, p, project, environ, l) {
+		if f.ID == "" {
+			lines = append(lines, fmt.Sprintf("%s line %d: %s.", f.File, f.Line, f.Text))
 			continue
 		}
-		flagged[g.e.ID] = true
-		ns = append(ns, fmt.Sprintf("%s refers to what is gone: %s. Propose to the person to update the learning, with remember and supersedes, or to end it: %s", g.e.ID, g.why, g.e.Statement))
+		statement := ""
+		if i := slices.IndexFunc(l.Entries, func(e ledger.Entry) bool { return e.ID == f.ID }); i >= 0 {
+			statement = l.Entries[i].Statement
+		}
+		ns = append(ns, fmt.Sprintf("%s %s. Propose to the person to update the learning, with remember and supersedes, or to end it: %s", f.ID, f.Text, statement))
 	}
-	findings = slices.DeleteFunc(findings, func(f stale.Finding) bool { return isIgnored(f.Ref) })
-	if len(findings) > 0 {
+	if len(lines) > 0 {
 		ns = append(ns, "These lines of the instruction files name paths or commands that no longer exist. For each, propose a fix to the person, and once they approve, replace the line; add no second line that contradicts it:")
 	}
-	for _, f := range findings {
-		ns = append(ns, fmt.Sprintf("%s line %d: %s.", f.File, f.Line, f.Why))
-	}
-	return ns
+	return append(ns, lines...)
 }
-
-// ignoreBudget is how long git may take to say which missing paths it
-// ignores.
-const ignoreBudget = 250 * time.Millisecond
 
 // checkBudget, when not zero, is the time the check of end conditions may
 // spend on git, in place of until's own. Tests set it, so that what they

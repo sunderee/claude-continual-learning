@@ -263,6 +263,15 @@ func TestDoctor(t *testing.T) {
 		t.Errorf("doctor on a sound project failed:\n%s", out)
 	}
 
+	// The audit's findings are notes, and doctor still passes: here a
+	// duplicate line and a CLAUDE.md over its budget.
+	p.write("CLAUDE.md", "- Use pnpm.\n"+strings.Repeat("- A line of its own.\n", 1)+strings.Repeat("\n", 199)+"- use PNPM\n")
+	code, out, _ = p.run("", "doctor")
+	contains(t, "doctor", out, "note  CLAUDE.md: has 202 lines, over its budget of 200", "note  CLAUDE.md line 202: says what line 1 says: use PNPM")
+	if code != 0 {
+		t.Errorf("doctor with findings: exit %d\n%s", code, out)
+	}
+
 	// A ledger line the parser cannot read fails, with its line.
 	p.write(ledger.File, strings.Replace(learnings, "- Said by: Ben\n- Recorded by: Sam\n- On: 2026-11-21\n", "- Said by: Ben\n- Recorded by: Sam\n- On: 21 November\n", 1))
 	code, out, _ = p.run("", "doctor")
