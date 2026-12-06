@@ -93,7 +93,7 @@ func TestSessionStartNotices(t *testing.T) {
 // cap Claude Code puts on hook context, no one learning crowds out the rest,
 // and the brief ends with how many were left out and how to find them.
 func TestSessionStartCap(t *testing.T) {
-	long := strings.Repeat("Keep this long statement in mind. ", 14)[:ledger.MaxText]
+	long := strings.Repeat("Keep this long statement in mind. ", 15)[:ledger.MaxText]
 	l := ledger.New()
 	for i := range 500 {
 		e := decision(fmt.Sprintf("L-%06d", i), long)

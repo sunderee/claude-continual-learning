@@ -74,6 +74,13 @@ func (l *learnings) remember(ctx context.Context, args jsontext.Value) (string, 
 	return b.String(), nil
 }
 
+// Recorded reports whether text, what a call of remember returned, says
+// that a learning was recorded. Every other answer, a refusal included,
+// starts "not recorded".
+func Recorded(text string) bool {
+	return strings.HasPrefix(text, "Recorded L-")
+}
+
 // entry returns the learning the arguments describe, made ready for the
 // store, or the first field the ledger cannot hold. It checks the fields
 // before the store takes its lock, as the store would check them after.

@@ -2,10 +2,17 @@ package main
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
+	"github.com/sunderee/claude-continual-learning/solution/internal/brief"
+	"github.com/sunderee/claude-continual-learning/solution/internal/capture"
 	"github.com/sunderee/claude-continual-learning/solution/internal/hook"
+	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
 	"github.com/sunderee/claude-continual-learning/solution/internal/protect"
 	"github.com/sunderee/claude-continual-learning/solution/internal/state"
 	"github.com/sunderee/claude-continual-learning/solution/internal/tools"
@@ -13,18 +20,26 @@ import (
 
 // handlers returns what the program does for each hook event in project,
 // the root folder Claude Code names, "" when it names none. environ is the
-// environment the secret check takes values from, and log gets the state
-// folder's own records.
+// environment the secret check and git take values from, and log gets the
+// program's own records.
 func handlers(project string, environ []string, log *slog.Logger) hook.Handlers {
 	h := hook.Handlers{PreToolUse: func(_ context.Context, e *hook.PreToolUse) (hook.Answer, error) {
 		return preToolUse(protect.New(project, environ), e)
 	}}
-	if project != "" {
-		folder := state.NewFolder(project, environ, log)
-		h.SessionEnd = func(context.Context, *hook.SessionEnd) error {
-			_, err := folder.PruneSessions(time.Now())
-			return err
-		}
+	if project == "" {
+		return h
+	}
+	folder := state.NewFolder(project, environ, log)
+	h.SessionStart = func(ctx context.Context, _ *hook.SessionStart) (hook.Answer, error) {
+		return hook.AddContext(sessionBrief(ctx, project, environ)), nil
+	}
+	c := &capturer{folder: folder, log: log}
+	h.UserPromptSubmit = c.prompt
+	h.PostToolUse = c.toolUsed
+	h.Stop = c.stop
+	h.SessionEnd = func(context.Context, *hook.SessionEnd) error {
+		_, err := folder.PruneSessions(time.Now())
+		return err
 	}
 	return h
 }
@@ -42,4 +57,112 @@ func preToolUse(c *protect.Checker, e *hook.PreToolUse) (hook.Answer, error) {
 		return hook.Answer{}, err
 	}
 	return hook.Deny(reason), nil
+}
+
+// sessionBrief returns the brief for the start of a session in project:
+// docs/technical-spec.md, "Hooks". A ledger that cannot be read, or that
+// has lines that cannot be parsed, is a notice in the brief, as is a git
+// user the ledger cannot name.
+func sessionBrief(ctx context.Context, project string, environ []string) string {
+	var in brief.Input
+	l, err := ledger.NewStore(project, environ).Read()
+	unreadable, partial := errors.AsType[ledger.ParseErrors](err)
+	switch {
+	case err == nil:
+		in.Ledger = l
+	case partial:
+		in.Ledger, in.ParseErrors = l, unreadable
+	default:
+		in.ReadError = err.Error()
+	}
+	if _, notice := ledger.Recorder(ctx, project, environ); notice != "" {
+		in.Notices = append(in.Notices, notice)
+	}
+	return brief.SessionStart(in)
+}
+
+// capturer reminds Claude to record a learning: docs/technical-spec.md,
+// "Hooks". A prompt with cues sets the session's flag and gets the nudge;
+// a learning recorded clears the flag; and the first Stop with the flag
+// still set asks Claude once to record it or move on, and clears it. The
+// flag is all the session file keeps of a prompt.
+type capturer struct {
+	folder *state.Folder
+	log    *slog.Logger
+}
+
+// prompt handles UserPromptSubmit. A prompt without cues clears a flag an
+// earlier prompt set, and creates nothing when there is none.
+func (c *capturer) prompt(ctx context.Context, e *hook.UserPromptSubmit) (hook.Answer, error) {
+	if !capture.HasCue(e.Prompt) {
+		return hook.Answer{}, c.clear(ctx, e.SessionID)
+	}
+	if err := c.folder.UpdateSession(ctx, e.SessionID, func(s *state.Session) { s.Cue = true }); err != nil {
+		// The nudge is worth more than the backstop the flag would give.
+		c.log.Error("the session's cue flag could not be set", "err", err)
+	}
+	return hook.AddContext(capture.Nudge), nil
+}
+
+// toolUsed handles PostToolUse: a call of remember that recorded a
+// learning clears the flag.
+func (c *capturer) toolUsed(ctx context.Context, e *hook.PostToolUse) (hook.Answer, error) {
+	if e.ToolName != tools.FullName("remember") || !recorded(e.ToolResponse) {
+		return hook.Answer{}, nil
+	}
+	return hook.Answer{}, c.clear(ctx, e.SessionID)
+}
+
+// stop handles Stop: with the flag set, it asks once and clears the flag.
+// It never asks when Claude is already going on because of a Stop hook.
+func (c *capturer) stop(ctx context.Context, e *hook.Stop) (hook.Answer, error) {
+	if e.StopHookActive {
+		return hook.Answer{}, nil
+	}
+	s, err := c.folder.Session(ctx, e.SessionID)
+	if err != nil || !s.Cue {
+		return hook.Answer{}, err
+	}
+	ask := false
+	err = c.folder.UpdateSession(ctx, e.SessionID, func(s *state.Session) {
+		ask, s.Cue = s.Cue, false
+	})
+	// A flag that cannot be cleared would ask at every Stop: ask none.
+	if err != nil || !ask {
+		return hook.Answer{}, err
+	}
+	return hook.Continue(capture.Backstop), nil
+}
+
+// clear clears the session's flag. A session whose flag is not set is
+// only read, so nothing is created.
+func (c *capturer) clear(ctx context.Context, session string) error {
+	s, err := c.folder.Session(ctx, session)
+	if err != nil || !s.Cue {
+		return err
+	}
+	return c.folder.UpdateSession(ctx, session, func(s *state.Session) { s.Cue = false })
+}
+
+// contentBlock is a block of what an MCP tool returned.
+type contentBlock struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// recorded reports whether response, what a call of remember returned as
+// Claude Code gives it to PostToolUse, says a learning was recorded. It is
+// a list of content blocks; plain text is read too.
+func recorded(response jsontext.Value) bool {
+	var blocks []contentBlock
+	if err := json.Unmarshal(response, &blocks); err != nil {
+		var text string
+		if json.Unmarshal(response, &text) != nil {
+			return false
+		}
+		return tools.Recorded(text)
+	}
+	return slices.ContainsFunc(blocks, func(b contentBlock) bool {
+		return b.Type == "text" && tools.Recorded(b.Text)
+	})
 }

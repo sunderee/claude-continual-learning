@@ -130,6 +130,9 @@ func TestRememberFullCall(t *testing.T) {
 	if !strings.Contains(text, e.ID) || !strings.Contains(text, "one line") {
 		t.Errorf("result %q does not give the id and ask for a one-line mention", text)
 	}
+	if !Recorded(text) {
+		t.Errorf("Recorded(%q) = false", text)
+	}
 }
 
 func TestRememberMinimalCall(t *testing.T) {
@@ -243,6 +246,9 @@ func TestRememberRefuses(t *testing.T) {
 			}
 			if !strings.Contains(text, tc.want) || !strings.HasPrefix(text, "not recorded") {
 				t.Errorf("error %q, want one that starts not recorded and names %q", text, tc.want)
+			}
+			if Recorded(text) {
+				t.Errorf("Recorded(%q) = true", text)
 			}
 			if got := p.ledger(); got != "" {
 				t.Errorf("LEARNINGS.md was written:\n%s", got)

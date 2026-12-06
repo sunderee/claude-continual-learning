@@ -259,3 +259,39 @@ func TestPromptLeavesNoTrace(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRecorded(t *testing.T) {
+	for _, tc := range []struct {
+		response string
+		want     bool
+	}{
+		{`[{"type":"text","text":"Recorded L-k7q2m9 in LEARNINGS.md: a rule."}]`, true},
+		{`[{"type":"text","text":"x"},{"type":"text","text":"Recorded L-k7q2m9 in LEARNINGS.md."}]`, true},
+		{`"Recorded L-k7q2m9 in LEARNINGS.md."`, true},
+
+		{`[{"type":"text","text":"not recorded: the argument \"why\" is empty"}]`, false},
+		{`[{"type":"text","text":"Nothing was Recorded L-k7q2m9"}]`, false},
+		{`[{"type":"image","text":"Recorded L-k7q2m9"}]`, false},
+		{`[]`, false},
+		{`{}`, false},
+		{`null`, false},
+		{``, false},
+		{`[{"type":"text","text":1}]`, false},
+	} {
+		if got := recorded([]byte(tc.response)); got != tc.want {
+			t.Errorf("recorded(%s) = %v, want %v", tc.response, got, tc.want)
+		}
+	}
+}
+
+// TestOtherToolsDoNotCount: a result of another tool that reads like a
+// recorded learning leaves the backstop in place.
+func TestOtherToolsDoNotCount(t *testing.T) {
+	h := newHooks(t, "Sam")
+	h.prompt("From now on, use pnpm.")
+	h.send("PostToolUse", `,"tool_name":`+quote(tools.FullName("recall"))+`,"tool_input":{},"tool_response":[{"type":"text","text":"Recorded L-k7q2m9 in LEARNINGS.md"}]`)
+	h.send("PostToolUse", `,"tool_name":"Bash","tool_input":{"command":"echo"},"tool_response":{"stdout":"Recorded L-k7q2m9"}`)
+	if _, a := h.stop(false); a.Decision != "block" {
+		t.Errorf("Stop got %+v, want the backstop", a)
+	}
+}

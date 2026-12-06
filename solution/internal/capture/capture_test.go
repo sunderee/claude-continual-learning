@@ -32,6 +32,10 @@ func TestHasCue(t *testing.T) {
 		{"The convention here is one component per file.", true},
 		{"FROM NOW ON, USE PNPM.", true},
 		{"Fix the typo in the README.\nOh, and we never squash merge.", true},
+		{"Don’t use moment.js.", true},
+		{"Nope, it's pnpm here.", true},
+		{"Fix the build. We always tag releases!", true},
+		{"```\nls\n```\nWe never squash merge.", true},
 
 		// One-off requests and plain questions.
 		{"What is 17 times 23? Reply with the number only.", false},
@@ -45,6 +49,12 @@ func TestHasCue(t *testing.T) {
 		{"Should we never use any? Why?", false},
 		// A cue word inside another word is no cue.
 		{"Update the nevermind.js module and the always-on flag docs", false},
+		// "No" that opens a sentence is a correction only before a comma.
+		{"No tests fail on main.", false},
+		// Fenced code is not the person's words.
+		{"Explain this code:\n```\n// never call this twice\nif always { run() }\n```", false},
+		// A question mark ends the question, whatever the words before it.
+		{"Should we always use Array.from here?", false},
 	} {
 		if got := capture.HasCue(tc.prompt); got != tc.want {
 			t.Errorf("HasCue(%q) = %v, want %v", tc.prompt, got, tc.want)
