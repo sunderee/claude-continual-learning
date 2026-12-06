@@ -84,7 +84,9 @@ type (
 //     .claude/continual-learning/, by Edit, Write, MultiEdit, NotebookEdit
 //     or a shell command;
 //   - a change to an instruction file whose new text holds what the
-//     secret check takes for a secret, or that the check cannot judge.
+//     secret check takes for a secret, or that the check cannot judge;
+//   - a shell command that runs the program's end or unblock, which are
+//     for the person.
 //
 // An input that is not what the tool takes is an error.
 func (c *Checker) Check(tool string, input jsontext.Value, cwd string) (string, error) {
@@ -110,6 +112,9 @@ func (c *Checker) Check(tool string, input jsontext.Value, cwd string) (string, 
 		var in bashInput
 		if err := json.Unmarshal(input, &in); err != nil {
 			return "", fmt.Errorf("protect: the input of %s: %w", tool, err)
+		}
+		if runsPersonCommand(in.Command) {
+			return personOnly, nil
 		}
 		if cwd == "" {
 			return c.checkBash(in.Command, ""), nil

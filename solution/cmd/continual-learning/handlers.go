@@ -34,6 +34,7 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 	c := &capturer{folder: folder, log: log}
 	d := &deliverer{project: project, environ: environ, folder: folder, log: log}
 	en := &ender{project: project, environ: environ, folder: folder, log: log}
+	g := &guarder{project: project, environ: environ, folder: folder, d: d}
 	h.SessionStart = func(ctx context.Context, e *hook.SessionStart) (hook.Answer, error) {
 		// Compaction and /clear take the scoped learnings given so far out
 		// of Claude's context, so they may come again.
@@ -52,7 +53,14 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 		if a, err := preToolUse(protect.New(project, environ), e); err != nil || a != (hook.Answer{}) {
 			return a, err
 		}
-		reason, err := d.command(ctx, e)
+		reason, err := g.check(ctx, e)
+		if err != nil {
+			log.Error("a guard could not keep what it saw", "err", err)
+		}
+		if reason != "" {
+			return hook.Deny(reason), nil
+		}
+		reason, err = d.command(ctx, e)
 		if err != nil || reason == "" {
 			return hook.Answer{}, err
 		}

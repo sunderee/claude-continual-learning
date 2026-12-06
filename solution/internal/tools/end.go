@@ -38,6 +38,9 @@ func (l *learnings) end(ctx context.Context, args jsontext.Value) (string, error
 	if err != nil {
 		return "", notEnded(err)
 	}
+	if err := unblocked(s, a.ID); err != nil {
+		return "", fmt.Errorf("not ended: %w", err)
+	}
 	if err := s.End(ctx, a.ID, a.Reason); err != nil {
 		return "", notEnded(err)
 	}
@@ -61,4 +64,22 @@ func notEnded(err error) error {
 		return fmt.Errorf("not ended: the argument \"reason\" %w. Nothing was written; correct it and call end again", fe.Err)
 	}
 	return fmt.Errorf("not ended: %w", err)
+}
+
+// unblocked returns an error when the learning id is active and blocked
+// by its guard. Ending it, or superseding it, would lift the block, and
+// no tool lifts a block: the person ends it in a terminal. A ledger that
+// cannot be read is left to the change to report.
+func unblocked(s *ledger.Store, id string) error {
+	l, _ := s.Read()
+	if l == nil {
+		return nil
+	}
+	for _, e := range l.Entries {
+		if e.ID == id && e.Ended.IsZero() && e.Guard.Mode == ledger.Block {
+			return fmt.Errorf("%s is blocked by its guard, and ending it would lift the block, which no tool does. "+
+				"Tell the person; they can end it by running `continual-learning end %s <reason>` in a terminal", id, id)
+		}
+	}
+	return nil
 }

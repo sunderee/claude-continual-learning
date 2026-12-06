@@ -208,7 +208,8 @@ func (d *deliverer) command(ctx context.Context, e *hook.PreToolUse) (string, er
 	if strings.TrimSpace(cmd) == "" {
 		return "", nil
 	}
+	// A guarded learning comes with its guard's reminder instead.
+	es := slices.DeleteFunc(d.scoped(ledger.Commands, scope.SplitLine(cmd).Matches), func(e ledger.Entry) bool { return e.Guard.Mode != ledger.NoGuard })
 	return d.give(ctx, e.SessionID, "Stopped once, before this command, to give you the learnings from LEARNINGS.md that apply to it. "+
-		"Take them into account; if the command still fits, run it again, and it will not be stopped again in this session.",
-		d.scoped(ledger.Commands, scope.SplitLine(cmd).Matches))
+		"Take them into account; if the command still fits, run it again, and it will not be stopped again in this session.", es)
 }

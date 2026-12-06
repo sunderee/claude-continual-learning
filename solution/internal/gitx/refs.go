@@ -165,3 +165,13 @@ func Ignored(ctx context.Context, dir string, environ []string, paths []string) 
 	}
 	return ignored, nil
 }
+
+// TopLevel returns the root folder of the git repository that holds the
+// folder dir, as git prints it.
+func TopLevel(ctx context.Context, dir string, environ []string) (string, error) {
+	out, err := run(ctx, dir, environ, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(out, "\n"), nil
+}

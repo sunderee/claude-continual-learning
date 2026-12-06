@@ -59,6 +59,9 @@ func (l *learnings) remember(ctx context.Context, args jsontext.Value) (string, 
 	if a.Supersedes == "" {
 		id, err = s.Add(ctx, e)
 	} else {
+		if err := unblocked(s, strings.TrimSpace(a.Supersedes)); err != nil {
+			return "", fmt.Errorf(`not recorded: the argument "supersedes": %w`, err)
+		}
 		id, err = s.Supersede(ctx, a.Supersedes, e)
 		if errors.Is(err, ledger.ErrUnknownID) || errors.Is(err, ledger.ErrEnded) {
 			err = fmt.Errorf(`the argument "supersedes" %w`, err)
