@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"time"
@@ -39,7 +40,9 @@ type Result struct {
 
 // gitBudget is how long one Checker may spend on git. Past it, a
 // condition that needs git answers Unknown, and is checked the next time.
-const gitBudget = 400 * time.Millisecond
+// It leaves most of a hook's second to the rest of the hook, on a machine
+// several times slower than the one it was measured on.
+const gitBudget = 250 * time.Millisecond
 
 // Checker checks the end conditions of one project's learnings, against
 // the clock, the project's files and its git repository. It never runs
@@ -58,6 +61,13 @@ type Checker struct {
 	defaults []string // commit ids of the default branch, local and remote
 	gitErr   error    // why git cannot answer, once known
 	asked    bool     // defaults has been asked for
+
+	// refs holds, once CheckAll has asked git for the branches of its
+	// conditions, the commit each of their refs is at, local and on
+	// origin; nil before. merged holds, by ref, the commits of the
+	// default branch that ref is merged into.
+	refs   map[string]string
+	merged map[string][]string
 }
 
 // New returns a Checker for the project in the folder project, with git's
@@ -68,6 +78,80 @@ func New(project string, environ []string, now time.Time, tips map[string]string
 		tips = map[string]string{}
 	}
 	return &Checker{project: project, environ: environ, now: now, tips: tips}
+}
+
+// CheckAll returns whether the end condition of each of es is met, as
+// Check does, in the order of es. It asks git for the branches of all
+// their conditions at once, so that their number costs no more calls.
+// The rest are checked in a random order: past the time git is given,
+// those left answer that they cannot tell, and over a few checks each
+// gets its turn.
+func (c *Checker) CheckAll(ctx context.Context, es []ledger.Entry) []Result {
+	c.prepare(ctx, es)
+	results := make([]Result, len(es))
+	for _, i := range rand.Perm(len(es)) { //nolint:gosec // G404: an order to check in, not a secret
+		results[i] = c.Check(ctx, es[i])
+	}
+	return results
+}
+
+// prepare asks git, in a few calls, where the branches of the conditions
+// of es are, and which of them are merged into the default branch. When
+// git cannot tell, it leaves refs nil, and each branch is asked for
+// alone.
+func (c *Checker) prepare(ctx context.Context, es []ledger.Entry) {
+	var names []string
+	for _, e := range es {
+		if e.Until.Kind == ledger.UntilMerged {
+			names = append(names, "refs/heads/"+e.Until.Arg, "refs/remotes/origin/"+e.Until.Arg)
+		}
+	}
+	if len(names) == 0 || c.gitAllowed() != nil {
+		return
+	}
+	defaults, err := c.defaultBranch(ctx)
+	if err != nil || len(defaults) == 0 {
+		return
+	}
+	refs, err := gitx.Refs(ctx, c.project, c.environ, "", names)
+	if err != nil {
+		return
+	}
+	merged := map[string][]string{}
+	for _, d := range defaults {
+		in, err := gitx.Refs(ctx, c.project, c.environ, d, names)
+		if err != nil {
+			return
+		}
+		for ref := range in {
+			merged[ref] = append(merged[ref], d)
+		}
+	}
+	c.refs, c.merged = refs, merged
+}
+
+// fromRefs answers for a branch that prepare found, and keeps its tip. It
+// reports false for a branch prepare did not find, or did not look for.
+func (c *Checker) fromRefs(id, name string) (Result, bool) {
+	if c.refs == nil {
+		return Result{}, false
+	}
+	for _, ref := range []string{"refs/heads/" + name, "refs/remotes/origin/" + name} {
+		tip, ok := c.refs[ref]
+		if !ok {
+			continue
+		}
+		c.tips[id] = tip
+		for _, d := range c.merged[ref] {
+			// As in branch: a branch at the default branch's own commit
+			// has nothing of its own.
+			if tip != d {
+				return Result{Answer: Met, Why: "branch `" + name + "` is merged"}, true
+			}
+		}
+		return Result{Answer: NotMet}, true
+	}
+	return Result{}, false
 }
 
 // Check returns whether the end condition of e is met. A learning with no
@@ -145,6 +229,9 @@ func (c *Checker) gitAllowed() error {
 // default branch's history, locally or on the remote origin.
 func (c *Checker) branch(ctx context.Context, id, name string) Result {
 	cond := "branch `" + name + "` is merged"
+	if r, ok := c.fromRefs(id, name); ok {
+		return r
+	}
 	if err := c.gitAllowed(); err != nil {
 		return Result{Answer: Unknown, Why: err.Error()}
 	}
@@ -155,9 +242,12 @@ func (c *Checker) branch(ctx context.Context, id, name string) Result {
 	if len(defaults) == 0 {
 		return Result{Answer: Unknown, Why: "the repository has no default branch the plugin knows: no origin/HEAD, main or master"}
 	}
-	tip, err := c.tip(ctx, name)
-	if err != nil {
-		return Result{Answer: Unknown, Why: "git cannot read the branch `" + name + "`"}
+	// A branch prepare looked for and did not find is gone.
+	var tip string
+	if c.refs == nil {
+		if tip, err = c.tip(ctx, name); err != nil {
+			return Result{Answer: Unknown, Why: "git cannot read the branch `" + name + "`"}
+		}
 	}
 	gone := tip == ""
 	if gone {

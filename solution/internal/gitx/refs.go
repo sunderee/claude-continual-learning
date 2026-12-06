@@ -24,6 +24,13 @@ func fullRef(ref string) error {
 	return nil
 }
 
+// plainRef reports whether ref holds none of the text that would make git
+// read more than a ref: a range, a revision or a pattern. None of it is in
+// a name git allows.
+func plainRef(ref string) bool {
+	return !strings.ContainsAny(ref, "^~:?*[\\ ") && !strings.Contains(ref, "..") && !strings.Contains(ref, "@{")
+}
+
 // Commit returns the id of the commit ref names, such as refs/heads/main,
 // as git reads it in dir. A ref the repository does not have, or text git
 // would read as a range or a revision instead, gives ErrNoRef.
@@ -31,9 +38,7 @@ func Commit(ctx context.Context, dir string, environ []string, ref string) (stri
 	if err := fullRef(ref); err != nil {
 		return "", err
 	}
-	// Each of these would make git read more than a ref; none is in a
-	// name git allows.
-	if strings.ContainsAny(ref, "^~:?*[\\ ") || strings.Contains(ref, "..") || strings.Contains(ref, "@{") {
+	if !plainRef(ref) {
 		return "", ErrNoRef
 	}
 	out, err := run(ctx, dir, environ, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
@@ -91,4 +96,43 @@ func HasTag(ctx context.Context, dir string, environ []string, glob string) (boo
 		return true, nil // more tags match than an answer holds
 	}
 	return strings.TrimSpace(out) != "", err
+}
+
+// Refs returns, by name, the object each ref of names points at, as git
+// reads them in dir, in one call: those of names the repository has, and
+// the refs inside a folder that names is, as refs/heads/feat/x is inside
+// refs/heads/feat. With merged, a commit id, it returns only those whose
+// commit is merged, that is, in merged's history. A name that does not
+// start with refs/, or that git would read as more than a ref, is left
+// out.
+func Refs(ctx context.Context, dir string, environ []string, merged string, names []string) (map[string]string, error) {
+	args := []string{"for-each-ref", "--format=%(objectname) %(refname)"}
+	if merged != "" {
+		if !commitID.MatchString(merged) {
+			return nil, fmt.Errorf("gitx: %q is no commit id", merged)
+		}
+		args = append(args, "--merged="+merged)
+	}
+	n := len(args)
+	for _, name := range names {
+		if fullRef(name) == nil && plainRef(name) {
+			args = append(args, name)
+		}
+	}
+	refs := map[string]string{}
+	if len(args) == n {
+		return refs, nil
+	}
+	out, err := run(ctx, dir, environ, args...)
+	if err != nil {
+		return nil, err
+	}
+	for line := range strings.Lines(out) {
+		id, name, ok := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if !ok || !commitID.MatchString(id) {
+			return nil, fmt.Errorf("gitx: git for-each-ref printed %q", line)
+		}
+		refs[name] = id
+	}
+	return refs, nil
 }

@@ -94,24 +94,26 @@ func (en *ender) run(ctx context.Context, asking bool) (endings, error) {
 	now := time.Now()
 	tips := maps.Clone(st.Tips)
 	c := until.New(en.project, en.environ, now, tips)
+	results := c.CheckAll(ctx, es)
 	var out endings
-	var errs []error
-	for _, e := range es {
-		r := c.Check(ctx, e)
+	var met []ledger.Ending
+	byID := map[string]ledger.Entry{}
+	for i, e := range es {
+		r := results[i]
 		switch {
 		case r.Answer == until.Met:
-			err := store.End(ctx, e.ID, r.Why)
-			switch {
-			case errors.Is(err, ledger.ErrEnded), errors.Is(err, ledger.ErrUnknownID):
-				// Another session, or the person, ended or removed it.
-			case err != nil:
-				errs = append(errs, fmt.Errorf("%s could not be ended: %w", e.ID, err))
-			default:
-				e.Ended = ledger.Ended{On: ledger.DateOf(time.Now()), Reason: r.Why}
-				out.ended = append(out.ended, e)
-			}
+			met = append(met, ledger.Ending{ID: e.ID, Reason: r.Why})
+			byID[e.ID] = e
 		case r.Ask && asking && now.Sub(st.Checked[askPrefix+e.ID]) >= askEvery:
 			out.asks = append(out.asks, ask{entry: e, why: r.Why})
+		}
+	}
+	done, errs := endAll(ctx, store, met)
+	for _, x := range met {
+		if slices.Contains(done, x.ID) {
+			e := byID[x.ID]
+			e.Ended = ledger.Ended{On: ledger.DateOf(time.Now()), Reason: x.Reason}
+			out.ended = append(out.ended, e)
 		}
 	}
 	// state.json keeps tips and asks only for the learnings still waiting.
@@ -135,7 +137,33 @@ func (en *ender) run(ctx context.Context, asking bool) (endings, error) {
 		maps.Copy(s.Tips, tips)
 		maps.DeleteFunc(s.Tips, func(id, _ string) bool { return !waiting[id] })
 	})
-	return out, errors.Join(append(errs, err)...)
+	return out, errors.Join(errs, err)
+}
+
+// endAll ends the learnings of met in one change, and returns the ids it
+// ended. When the store refuses the change, as for a reason that looks
+// like a secret, it ends them one by one, so that one refused reason
+// keeps no other learning from ending.
+func endAll(ctx context.Context, store *ledger.Store, met []ledger.Ending) ([]string, error) {
+	if len(met) == 0 {
+		return nil, nil
+	}
+	done, err := store.EndAll(ctx, met)
+	if err == nil {
+		return done, nil
+	}
+	errs := []error{err}
+	for _, x := range met {
+		switch err := store.End(ctx, x.ID, x.Reason); {
+		case errors.Is(err, ledger.ErrEnded), errors.Is(err, ledger.ErrUnknownID):
+			// Another session, or the person, ended or removed it.
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%s could not be ended: %w", x.ID, err))
+		default:
+			done = append(done, x.ID)
+		}
+	}
+	return done, errors.Join(errs...)
 }
 
 // keepsWaiting reports whether s keeps anything for learnings that wait
