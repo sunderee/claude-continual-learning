@@ -182,7 +182,18 @@ func TestMatchTask(t *testing.T) {
 		{"db migration", "Write a DB migration, please.", true},
 		{"migration", "Fix the migration's down step.", true},
 
+		{"cache", "Clear the caches.", true},
+		{"caches", "Clear the cache.", true},
+		{"status", "Check the statuses.", true},
+		{"alias", "Add two aliases.", true},
+		{"bus", "Fix the buses.", true},
+		{"category", "List the categories.", true},
+		{"categories", "Add a category.", true},
+		{"spy", "Catch the spies.", true},
+		{"index", "Rebuild the indexes.", true},
 		{"migration", "Rename foo to bar.", false},
+		{"cache", "Clear the cachet.", false},
+		{"status", "Read the statue.", false},
 		{"ios", "Fix the io module.", false},
 		{"bus", "Rename the bu field.", false},
 		{"migration", "Look at the migrator script.", false},
@@ -257,6 +268,16 @@ func TestMatchCommandForms(t *testing.T) {
 		{"npm install", `echo "npm install"`, false},
 		{"npm install", "grep 'npm install' README.md", false},
 		{"npm install", "# npm install", false},
+		// * and ? cross slashes in a command's words.
+		{"git push origin *", "git push origin feature/x", true},
+		{"rm -rf *", "rm -rf /tmp/x", true},
+		{"npm install @scope/*", "npm install @scope/pkg", true},
+		{"git push origin feat?x", "git push origin feat/x", true},
+		{"git push origin main*", "git push origin feature/main", false},
+		// A word that is not a well-formed glob is plain text.
+		{"[ -f", "[ -f x ]", true},
+		{"[ -d", "[ -f x ]", false},
+		{"echo a\\", "echo a\\", true},
 		// A command's words are compared as written, as the shell runs them.
 		{"npm install", "npm INSTALL", false},
 		{"Git push", "git push", false},
@@ -277,7 +298,10 @@ func TestMatchCommandForms(t *testing.T) {
 		// nothing.
 		{"/(/", "anything", false},
 		{"/a{2000}/", "a", false},
-		{"[", "[", false},
+		// A command word that is not a well-formed glob is plain text: [
+		// is the shell's test command.
+		{"[", "[ -n x ]", true},
+		{"[", "test -n x", false},
 	} {
 		if got := scope.MatchCommand(tc.pattern, tc.line); got != tc.want {
 			t.Errorf("MatchCommand(%q, %q) = %v, want %v", tc.pattern, tc.line, got, tc.want)

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -233,10 +234,21 @@ func TestCommandDeliveryOnlyForBash(t *testing.T) {
 func TestRelativeFromCWD(t *testing.T) {
 	h := scopedProject(t)
 	d := &deliverer{project: h.project}
+	if err := os.MkdirAll(filepath.Join(h.project, "src", "api", "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(h.project, "src", "api", "sub"), filepath.Join(h.project, "lnk")); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		p, cwd, want string
 		ok           bool
 	}{
+		// .. after a link is taken from where the link leads.
+		{"../users.ts", filepath.Join(h.project, "lnk"), "src/api/users.ts", true},
+		{"lnk/../users.ts", h.project, "src/api/users.ts", true},
+		// The system cannot take .. after a folder that does not exist.
+		{"missing/../new.ts", filepath.Join(h.project, "src", "api"), "", false},
 		{"users.ts", filepath.Join(h.project, "src", "api"), "src/api/users.ts", true},
 		{"../web/index.ts", filepath.Join(h.project, "src", "api"), "src/web/index.ts", true},
 		{"new/x.ts", filepath.Join(h.project, "src", "api"), "src/api/new/x.ts", true},
@@ -280,5 +292,138 @@ func TestAddContext(t *testing.T) {
 		if got := strings.Contains(logged.String(), "locked"); got != tc.logs {
 			t.Errorf("%s: logged %q", tc.name, logged.String())
 		}
+	}
+}
+
+// TestDeliveryAfterCompaction: compaction and /clear take what was given
+// out of Claude's context, so the scoped learnings can come again; a
+// resumed session keeps its context and does not get them twice.
+func TestDeliveryAfterCompaction(t *testing.T) {
+	h := scopedProject(t)
+	users := filePath(filepath.Join(h.project, "src", "api", "users.ts"))
+	for _, tc := range []struct {
+		source string
+		again  bool
+	}{
+		{"compact", true},
+		{"clear", true},
+		{"resume", false},
+		{"startup", false},
+	} {
+		session := "c-" + tc.source
+		if got := h.used(session, "Read", users); !strings.Contains(got, "L-p4th01") {
+			t.Fatalf("%s: the first read got %q", tc.source, got)
+		}
+		h.sendIn(session, "SessionStart", `,"source":`+quote(tc.source))
+		got := h.used(session, "Read", users)
+		if strings.Contains(got, "L-p4th01") != tc.again {
+			t.Errorf("after SessionStart from %s, a read got %q, want the learning again: %v", tc.source, got, tc.again)
+		}
+	}
+	// A session the plugin never wrote to is not created by compaction.
+	h.sendIn("c-none", "SessionStart", `,"source":"compact"`)
+	if _, err := os.Stat(filepath.Join(h.project, ".claude", "continual-learning", "sessions", "c-none.json")); !os.IsNotExist(err) {
+		t.Errorf("compaction of a session without a file left %v", err)
+	}
+}
+
+// TestDeliveryCapLeavesTheRest: the learnings a delivery has no room for
+// are neither marked given nor counted, so the next touch brings them.
+func TestDeliveryCapLeavesTheRest(t *testing.T) {
+	h := newHooks(t, "Sam")
+	var b strings.Builder
+	b.WriteString("# Learnings\n\n## Active\n\n")
+	const total = 40
+	for i := range total {
+		fmt.Fprintf(&b, "### L-c4p%03d · rule\nRule %d: %s\n\n- Why: %s\n- Said by: Ana\n- Recorded by: Sam\n- On: 2026-11-20\n- Applies to: paths `src/**`\n\n",
+			i, i, strings.Repeat("keep it so ", 40), strings.Repeat("because ", 30))
+	}
+	b.WriteString("## Ended\n")
+	h.writeLedger(b.String())
+	file := filePath(filepath.Join(h.project, "src", "a.ts"))
+	seen := map[string]bool{}
+	for round := 1; len(seen) < total; round++ {
+		if round > total {
+			t.Fatalf("after %d reads only %d of %d learnings came", total, len(seen), total)
+		}
+		got := h.used("s-1", "Read", file)
+		listed := 0
+		for line := range strings.Lines(got) {
+			if id, ok := strings.CutPrefix(line, "- "); ok {
+				id = id[:len("L-c4p000")]
+				if seen[id] {
+					t.Fatalf("read %d gave %s again", round, id)
+				}
+				seen[id] = true
+				listed++
+			}
+		}
+		if rest := total - len(seen); rest > 0 && !strings.Contains(got, fmt.Sprintf("\n%d more learnings not listed here", rest)) && !strings.Contains(got, "\n1 more learning not listed here") {
+			t.Errorf("read %d listed %d and does not count the %d left", round, listed, rest)
+		}
+		st, err := state.NewFolder(h.project, h.environ, nil).State(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(st.Deliveries); n != len(seen) {
+			t.Errorf("after read %d, %d learnings are counted as given and %d were listed", round, n, len(seen))
+		}
+		if round == 1 && listed >= total {
+			t.Fatalf("the first read listed all %d learnings; make them longer", total)
+		}
+	}
+}
+
+// TestPathDeliveryThroughLinkAndDots: .. is taken after a link is
+// followed, as the system does, not by the text of the path.
+func TestPathDeliveryThroughLinkAndDots(t *testing.T) {
+	h := scopedProject(t)
+	outside := filepath.Join(t.TempDir(), "deep")
+	if err := os.MkdirAll(filepath.Join(outside, "dir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "file.ts"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "dir"), filepath.Join(h.project, "src", "api", "ext")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(h.project, "src", "api", "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(h.project, "src", "api", "sub"), filepath.Join(h.project, "lnk")); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(filepath.Separator)
+	for i, tc := range []struct {
+		path string
+		want bool
+	}{
+		// Really outside/deep/file.ts, though its text reads src/api/file.ts.
+		{h.project + sep + filepath.Join("src", "api", "ext") + sep + ".." + sep + "file.ts", false},
+		// Really src/api/users.ts, though its text reads users.ts.
+		{h.project + sep + "lnk" + sep + ".." + sep + "users.ts", true},
+		// A new file under a link into src/api.
+		{h.project + sep + "lnk" + sep + "new.ts", true},
+	} {
+		got := h.used("d-"+string(rune('a'+i)), "Write", filePath(tc.path))
+		if strings.Contains(got, "L-p4th01") != tc.want {
+			t.Errorf("a write of %s got %q, want delivery %v", tc.path, got, tc.want)
+		}
+	}
+}
+
+// TestPathDeliveryRootInOtherCase: on a disk that ignores letter case, a
+// path that writes the project's folder in another case is still in it.
+func TestPathDeliveryRootInOtherCase(t *testing.T) {
+	h := scopedProject(t)
+	upper := strings.ToUpper(h.project)
+	a, errA := os.Stat(h.project)
+	b, errB := os.Stat(upper)
+	if errA != nil || errB != nil || !os.SameFile(a, b) {
+		t.Skip("this disk tells letter case apart")
+	}
+	if got := h.used("u-1", "Read", filePath(filepath.Join(upper, "src", "api", "users.ts"))); !strings.Contains(got, "L-p4th01") {
+		t.Errorf("a read through %s got %q", upper, got)
 	}
 }
