@@ -363,7 +363,7 @@ For each command, `internal/protect` finds the files it writes or removes:
 
 It refuses a command that writes or removes the ledger or anything in the state folder, or that removes or moves the project, a folder above it, or its `.claude` folder. A command that writes to an instruction file has its whole line put through the secret check. A line with more than 10,000 commands or 10,000 words, or a command after more than 64 changes of folder, is refused as too long to check. These limits keep the check inside the hook's second: on 3 MiB lines it takes at most 161 ms on the development Mac.
 
-Besides the cases of each rule, a test runs 2,003 commands with bash, each in its own copy of a project, and fails if one changes a protected file that the check let through. 1,610 of them change one. Fuzz tests check that any line splits the same way twice, within a bound on its words, and that the check answers every line without an error.
+Besides the cases of each rule, a test runs 2,052 commands with bash, each in its own copy of a project, and fails if one changes a protected file that the check let through. 1,650 of them change one. Fuzz tests check that any line splits the same way twice, within a bound on its words, and that the check answers every line without an error.
 
 ## Concurrency
 
