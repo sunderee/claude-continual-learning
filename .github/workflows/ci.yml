@@ -42,7 +42,9 @@ jobs:
     # repository variable MACOS_RUNNER holds. Unset, it runs on GitHub's.
     # Delete the variable before the repository goes public (#70).
     runs-on: ${{ matrix.os == 'macos-latest' && vars.MACOS_RUNNER || matrix.os }}
-    timeout-minutes: 10
+    # Each fuzz target adds about 21 seconds; with 14 targets the Ubuntu
+    # job took 8.5 minutes and once went past 10.
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
