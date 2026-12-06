@@ -12,6 +12,7 @@ import (
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/protect"
 	"github.com/sunderee/claude-continual-learning/solution/internal/scrub/scrubtest"
+	"github.com/sunderee/claude-continual-learning/solution/internal/shellcmd"
 	"github.com/sunderee/claude-continual-learning/solution/internal/tools"
 )
 
@@ -524,6 +525,11 @@ func TestTooLong(t *testing.T) {
 		{strings.Repeat("cd sub; ", 64) + "rm x", false},
 		{strings.Repeat("cd sub; ", 65) + "rm x", true},
 		{strings.Repeat("cd sub; ", 65) + "cat x", false},
+		// Split reads at most shellcmd.MaxWords words, however few of
+		// them name a file, so that no line takes it past the hook's time.
+		{"cat" + strings.Repeat(" x", shellcmd.MaxWords-1), false},
+		{"cat" + strings.Repeat(" x", shellcmd.MaxWords), true},
+		{"cat" + strings.Repeat(" x", shellcmd.MaxWords) + "; rm LEARNINGS.md", true},
 	} {
 		reason := check(t, c, "Bash", input(t, bash(t, tt.command)), project)
 		if got := strings.Contains(reason, "too long"); got != tt.refused || (!got && reason != "") {

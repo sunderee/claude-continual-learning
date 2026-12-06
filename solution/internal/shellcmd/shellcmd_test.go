@@ -429,6 +429,71 @@ func TestSplitDepth(t *testing.T) {
 	}
 }
 
+// TestSplitTooLong: past MaxWords words in all, Split gives one command
+// marked TooLong, with nothing else in it, and gives nothing after it.
+// Every word counts: arguments, redirection targets, here-document
+// delimiters, and the words of nested scripts and here-document bodies.
+func TestSplitTooLong(t *testing.T) {
+	many := func(s string, n int) string { return strings.Repeat(s, n) }
+	tests := []struct {
+		name    string
+		line    string
+		tooLong bool
+		before  int // commands given before the one marked TooLong, or in all
+	}{
+		{"MaxWords words", "rm" + many(" x", shellcmd.MaxWords-1), false, 1},
+		{"one word more", "rm" + many(" x", shellcmd.MaxWords), true, 0},
+		{"over many commands", many("rm x; ", shellcmd.MaxWords/2) + "rm y", true, shellcmd.MaxWords / 2},
+		{"redirections", many("> x ", shellcmd.MaxWords+1), true, 0},
+		{"here-documents", many("cat <<A ", shellcmd.MaxWords/2+1) + "\n", true, 0},
+		{"in bash -c", "bash -c 'rm" + many(" x", shellcmd.MaxWords) + "'", true, 1},
+		{"in eval", "eval rm" + many(" x", shellcmd.MaxWords/2), true, 1},
+		{"in a substitution", "echo $(rm" + many(" x", shellcmd.MaxWords) + ")", true, 0},
+		{"in a here-document body", "cat <<A\n$(rm" + many(" x", shellcmd.MaxWords) + ")\nA\n", true, 0},
+		{"a quoted here-document body", "cat <<'A'\n$(rm" + many(" x", shellcmd.MaxWords) + ")\nA\n", false, 1},
+		{"in quotes, one word", "rm '" + many(" x", shellcmd.MaxWords) + "'", false, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var cmds []shellcmd.Command
+			for c := range shellcmd.Split(tt.line) {
+				cmds = append(cmds, c)
+			}
+			if len(cmds) == 0 {
+				t.Fatal("Split gave no command")
+			}
+			last := cmds[len(cmds)-1]
+			if last.TooLong != tt.tooLong {
+				t.Fatalf("the last command's TooLong is %t, want %t", last.TooLong, tt.tooLong)
+			}
+			given := len(cmds)
+			if tt.tooLong {
+				given--
+				if last.Args != nil || last.Redirects != nil || last.Dirs != nil {
+					t.Errorf("the command marked TooLong has %d words, %d redirections and %d folders, want none",
+						len(last.Args), len(last.Redirects), len(last.Dirs))
+				}
+			}
+			if given != tt.before {
+				t.Errorf("%d commands before the end, want %d", given, tt.before)
+			}
+			for i, c := range cmds[:given] {
+				if c.TooLong {
+					t.Errorf("command %d of %d is marked TooLong", i+1, len(cmds))
+				}
+			}
+		})
+	}
+
+	// A caller that stops before the limit is not told about it.
+	for c := range shellcmd.Split("rm x;" + many(" y", shellcmd.MaxWords)) {
+		if c.TooLong {
+			t.Error("Split marked a command TooLong before the limit")
+		}
+		break
+	}
+}
+
 // TestSplitKeepsCommands: a command Split gave stays as it was while Split
 // goes on, so a caller may keep it.
 func TestSplitKeepsCommands(t *testing.T) {
