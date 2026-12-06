@@ -313,7 +313,6 @@ func (r toolResult) text() string {
 func TestStubToolsSayTheyAreNotBuilt(t *testing.T) {
 	s := start(t, Catalog())
 	for i, tt := range []struct{ tool, args string }{
-		{"end", `{"id":"L-k7q2m9","reason":"The branch was merged."}`},
 		{"guard", `{"id":"L-k7q2m9","mode":"block"}`},
 		{"audit", `{}`},
 	} {
@@ -331,13 +330,14 @@ func TestStubToolsSayTheyAreNotBuilt(t *testing.T) {
 	}
 }
 
-// TestToolsWithoutAProject: remember and recall, served with no project
-// folder, return an error result that says so.
+// TestToolsWithoutAProject: remember, recall and end, served with no
+// project folder, return an error result that says so.
 func TestToolsWithoutAProject(t *testing.T) {
 	s := start(t, Catalog())
 	for i, tt := range []struct{ tool, args string }{
 		{"remember", `{"kind":"rule","statement":"Use pnpm.","why":"The lockfile is pnpm's.","applies_to":"everywhere"}`},
 		{"recall", `{"query":"pnpm"}`},
+		{"end", `{"id":"L-k7q2m9","reason":"The branch was merged."}`},
 	} {
 		r := s.call(i, "tools/call", fmt.Sprintf(`{"name":%q,"arguments":%s}`, tt.tool, tt.args))
 		if r.Error != nil {

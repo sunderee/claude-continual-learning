@@ -206,8 +206,8 @@ func add(e ledger.Entry) operation {
 	return func(ctx context.Context, s *ledger.Store) (string, error) { return s.Add(ctx, e) }
 }
 
-func end(id string, ended ledger.Ended) operation {
-	return func(ctx context.Context, s *ledger.Store) (string, error) { return "", s.End(ctx, id, ended) }
+func end(id, reason string) operation {
+	return func(ctx context.Context, s *ledger.Store) (string, error) { return "", s.End(ctx, id, reason) }
 }
 
 func supersede(id string, e ledger.Entry) operation {
@@ -223,7 +223,7 @@ func setGuard(id string, g ledger.Guard) operation {
 func everyOperation() map[string]operation {
 	return map[string]operation{
 		"Add":       add(rule()),
-		"End":       end("L-t6w3j8", ledger.Ended{On: today, Reason: "the team dropped down migrations"}),
+		"End":       end("L-t6w3j8", "the team dropped down migrations"),
 		"Supersede": supersede("L-t6w3j8", rule()),
 		"SetGuard":  setGuard("L-t6w3j8", ledger.Guard{Mode: ledger.Remind}),
 	}
@@ -295,7 +295,7 @@ func TestOperations(t *testing.T) {
 			t.Helper()
 			return replaceOnce(t, base, "\n## Ended\n", "\n"+ruleBlock+"\n## Ended\n")
 		}},
-		{"End", end("L-t6w3j8", ledger.Ended{On: today, Reason: "the team dropped down migrations"}), "", func(t *testing.T) string {
+		{"End", end("L-t6w3j8", "the team dropped down migrations"), "", func(t *testing.T) string {
 			t.Helper()
 			s := replaceOnce(t, base, migration+"\n", "")
 			return replaceOnce(t, s, "## Ended\n\n", "## Ended\n\n"+migration+"- Ended: 2026-12-06, the team dropped down migrations\n\n")
@@ -317,7 +317,7 @@ func TestOperations(t *testing.T) {
 			t.Helper()
 			return replaceOnce(t, base, "- Guard: block since 2026-12-06\n", "")
 		}},
-		{"End the last active learning", end("L-h3r7y5", ledger.Ended{On: today, Reason: "the audit is done"}), "", func(t *testing.T) string {
+		{"End the last active learning", end("L-h3r7y5", "the audit is done"), "", func(t *testing.T) string {
 			t.Helper()
 			const audit = "### L-h3r7y5 · rule\nDo not touch the billing exports.\n\n- Why: Finance is auditing them.\n" +
 				"- Said by: Ana\n- Recorded by: Sam\n- On: 2026-12-05\n- Applies to: paths `src/billing/export/**`\n" +
@@ -359,7 +359,7 @@ func TestChangesInTurn(t *testing.T) {
 	if err := newStore(dir).SetGuard(ctx, second, ledger.Guard{Mode: ledger.Remind}); err != nil {
 		t.Fatal(err)
 	}
-	if err := newStore(dir).End(ctx, second, ledger.Ended{On: today, Reason: "the project dropped dates"}); err != nil {
+	if err := newStore(dir).End(ctx, second, "the project dropped dates"); err != nil {
 		t.Fatal(err)
 	}
 	l := parse(t, []byte(ledgerIn(t, dir)))
@@ -423,7 +423,7 @@ func TestEndedListIsCapped(t *testing.T) {
 			want = append(want, endedName(i))
 		}
 		dir := newProject(t, endedFile(t, dates))
-		if err := newStore(dir).End(ctx, "L-active", ledger.Ended{On: today, Reason: "a test ended it"}); err != nil {
+		if err := newStore(dir).End(ctx, "L-active", "a test ended it"); err != nil {
 			t.Fatal(err)
 		}
 		want = append([]string{"L-active"}, want[:29]...)
@@ -546,7 +546,7 @@ func TestUnreadableFileIsNotChanged(t *testing.T) {
 // or has ended, is refused, and the file is left as it is.
 func TestUnknownAndEndedIDs(t *testing.T) {
 	base := everyForm(t)
-	ended := ledger.Ended{On: today, Reason: "a test ended it"}
+	ended := "a test ended it"
 	remind := ledger.Guard{Mode: ledger.Remind}
 	for _, tc := range []struct {
 		name string
@@ -614,10 +614,10 @@ func TestInvalidChangesAreRefused(t *testing.T) {
 		{"block with no date", setGuard("L-t6w3j8", ledger.Guard{Mode: ledger.Block}), "guard"},
 		{"remind with a date", setGuard("L-t6w3j8", ledger.Guard{Mode: ledger.Remind, Since: today}), "guard"},
 		{"an unknown guard", setGuard("L-t6w3j8", ledger.Guard{Mode: "warn"}), "guard"},
-		{"an end with nothing", end("L-t6w3j8", ledger.Ended{}), ""},
-		{"an end with no reason", end("L-t6w3j8", ledger.Ended{On: today}), "ended"},
-		{"an end with no date", end("L-t6w3j8", ledger.Ended{Reason: "it ended"}), "ended"},
-		{"an end that forges a field", end("L-t6w3j8", ledger.Ended{On: today, Reason: "done\n- Guard: remind"}), "ended"},
+		{"an end with no reason", end("L-t6w3j8", ""), "ended"},
+		{"an end with a reason of spaces", end("L-t6w3j8", "  "), "ended"},
+		{"an end with a reason too long", end("L-t6w3j8", strings.Repeat("r", 489)), "ended"},
+		{"an end that forges a field", end("L-t6w3j8", "done\n- Guard: remind"), "ended"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := newProject(t, base)
@@ -679,7 +679,7 @@ func TestSecretsAreRefused(t *testing.T) {
 			e.Statement = "The deploy token is gh"
 			e.Why = "p_" + strings.Repeat("Zq8vLmN3pX2w", 3)
 		}))},
-		{name: "in the reason it ended", op: end("L-t6w3j8", ledger.Ended{On: today, Reason: "the token " + token + " was revoked"})},
+		{name: "in the reason it ended", op: end("L-t6w3j8", "the token "+token+" was revoked")},
 		{name: "in a superseding learning", op: supersede("L-t6w3j8", with(func(e *ledger.Entry) { e.Statement = "Use " + token + "." }))},
 		{name: "from .env", dotEnv: "DEPLOY_PASSWORD=" + value + "\n", op: add(with(func(e *ledger.Entry) { e.Why = "Log in with " + value + "." }))},
 		{name: "from the environment", environ: []string{"SERVICE_API_KEY=" + value}, op: add(with(func(e *ledger.Entry) { e.Why = "Log in with " + value + "." }))},

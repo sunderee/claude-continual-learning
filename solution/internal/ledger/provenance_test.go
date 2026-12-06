@@ -297,3 +297,46 @@ func TestRecorder(t *testing.T) {
 		})
 	}
 }
+
+// TestEndIsDated: an end is dated by the store's clock, in the clock's
+// own time zone, as a new learning is; the caller gives only the reason.
+func TestEndIsDated(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		clock time.Time
+		want  ledger.Date
+	}{
+		{"today", noon, today},
+		{"late in the evening west of UTC", time.Date(2026, time.December, 6, 23, 30, 0, 0, time.FixedZone("UTC-8", -8*60*60)), day(2026, time.December, 6)},
+		{"just after midnight east of UTC", time.Date(2026, time.December, 7, 0, 10, 0, 0, time.FixedZone("UTC+9", 9*60*60)), day(2026, time.December, 7)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newProject(t, everyForm(t))
+			s := newStore(dir)
+			ledger.SetClock(s, clockAt(tc.clock))
+			if err := s.End(t.Context(), "L-t6w3j8", "the team dropped down migrations"); err != nil {
+				t.Fatal(err)
+			}
+			want := ledger.Ended{On: tc.want, Reason: "the team dropped down migrations"}
+			if got := entryIn(t, dir, "L-t6w3j8").Ended; got != want {
+				t.Errorf("ended %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// TestEndNeedsAReason: an end without a reason is refused, and the file
+// is left as it is.
+func TestEndNeedsAReason(t *testing.T) {
+	for _, reason := range []string{"", "   ", "\t\n"} {
+		base := everyForm(t)
+		dir := newProject(t, base)
+		err := newStore(dir).End(t.Context(), "L-t6w3j8", reason)
+		if fe, ok := errors.AsType[*ledger.FieldError](err); !ok || fe.Field != "ended" {
+			t.Errorf("End with the reason %q: %v, want an error for the field ended", reason, err)
+		}
+		if ledgerIn(t, dir) != base {
+			t.Errorf("End with the reason %q changed the file", reason)
+		}
+	}
+}
