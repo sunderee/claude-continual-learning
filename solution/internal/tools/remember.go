@@ -165,8 +165,9 @@ func resolveSupersedes(arg string, lines []stale.Line, l *ledger.Ledger) (string
 	if !ok {
 		return arg, nil, nil
 	}
+	// lines holds only lines of instruction files.
 	i := slices.IndexFunc(lines, func(line stale.Line) bool { return line.File == file && line.Number == n })
-	if i < 0 || !ledger.IsInstructionFile(file) {
+	if i < 0 {
 		return "", nil, fmt.Errorf(`the argument "supersedes" names line %d of %s, which is no line of an instruction file that says something. `+
 			"Give the id of a learning, or a line as file:line, as the candidates name them", n, file)
 	}
@@ -220,23 +221,24 @@ func (e *closeError) refusal() error {
 // moveText returns what to tell Claude so that e, just recorded, moves
 // into the instruction file it belongs in, where Claude Code loads it
 // itself: docs/technical-spec.md, "Scope and delivery". replacing is the
-// line of an instruction file that e replaces, or nil. It returns "" for
-// a learning that stays in the ledger and replaces no line.
+// line of an instruction file that e replaces, or nil. A learning that
+// replaces a line takes its place, whatever its scope, since the person
+// keeps that rule there; only one that belongs in another file, as a
+// learning scoped to paths does under .claude/rules/, moves there
+// instead. It returns "" for a learning that stays in the ledger and
+// replaces no line.
 func moveText(e ledger.Entry, replacing *stale.Line) string {
 	const approve = " Claude Code asks the person to approve the edit; if they refuse it, the plugin keeps giving the learning."
 	home := instr.HomeOf(e)
 	movable := instr.Movable(e)
 	if r := replacing; r != nil {
-		if movable && fits(e, r.File) {
-			return fmt.Sprintf("It replaces line %d of %s, which says: %s\nEdit %s now to replace that line with this one:\n%s\n"+
+		if !movable || fits(e, r.File) {
+			return fmt.Sprintf("It replaces line %d of %s, which says: %s\nEdit %s now to replace that line with this one, keeping the id:\n%s\n"+
 				"The learning then lives in %s, which Claude Code loads, and the plugin no longer gives it.%s",
 				r.Number, r.File, r.Text, r.File, instr.LineOf(e), r.File, approve)
 		}
-		text := fmt.Sprintf("It replaces line %d of %s, which says: %s\nEdit %s now to remove that line.", r.Number, r.File, r.Text, r.File)
-		if !movable {
-			return text + " The plugin gives the new learning where it applies. Claude Code asks the person to approve the edit."
-		}
-		return text + " " + addText(e, home) + approve
+		return fmt.Sprintf("It replaces line %d of %s, which says: %s\nEdit %s now to remove that line. %s%s",
+			r.Number, r.File, r.Text, r.File, addText(e, home), approve)
 	}
 	if !movable {
 		return ""

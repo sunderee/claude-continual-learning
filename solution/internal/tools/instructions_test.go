@@ -151,13 +151,19 @@ func TestRememberReplacesALine(t *testing.T) {
 	e := p.only()
 	for _, want := range []string{
 		"It replaces line 3 of CLAUDE.md, which says: Use npm for package management.",
-		"Edit CLAUDE.md now to replace that line with this one:\n- Use pnpm for package management. (" + e.ID + ")",
+		"Edit CLAUDE.md now to replace that line with this one, keeping the id:\n- Use pnpm for package management. (" + e.ID + ")",
 		"approve the edit",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the result does not say %q:\n%s", want, text)
 		}
 	}
+
+	// A line said to be distinct, its key written another way, lets the
+	// learning in.
+	d := newProject(t)
+	d.writeFile("CLAUDE.md", shop)
+	d.mustRemember("Use pnpm for package management.", `"distinct_from":[" CLAUDE.md:03 "]`)
 
 	// Lines are only for a learning an instruction file can hold.
 	q := newProject(t)
@@ -259,6 +265,8 @@ func TestMoveText(t *testing.T) {
 	guarded.Guard = ledger.Guard{Mode: ledger.Remind}
 	paths := e
 	paths.AppliesTo = ledger.Scope{Kind: ledger.Paths, Items: []string{"src/api/**"}}
+	commands := e
+	commands.AppliesTo = ledger.Scope{Kind: ledger.Commands, Items: []string{"npm"}}
 	root := &stale.Line{File: "CLAUDE.md", Number: 3, Text: "Use npm."}
 	rules := &stale.Line{File: ".claude/rules/src-api.md", Number: 6, Text: "Use npm."}
 	for i, tc := range []struct {
@@ -269,8 +277,11 @@ func TestMoveText(t *testing.T) {
 	}{
 		{e, nil, []string{"Edit CLAUDE.md now to add"}, []string{"replace"}},
 		{guarded, nil, nil, []string{"Edit"}},
-		{guarded, root, []string{"Edit CLAUDE.md now to remove that line.", "The plugin gives the new learning"}, []string{"(L-move01)"}},
-		{e, root, []string{"Edit CLAUDE.md now to replace that line with this one:\n- Use pnpm. (L-move01)"}, nil},
+		// A learning that replaces a line takes its place, whatever its
+		// scope.
+		{guarded, root, []string{"Edit CLAUDE.md now to replace that line with this one, keeping the id:\n- Use pnpm. (L-move01)"}, []string{"remove"}},
+		{commands, root, []string{"Edit CLAUDE.md now to replace that line"}, []string{"remove"}},
+		{e, root, []string{"Edit CLAUDE.md now to replace that line with this one, keeping the id:\n- Use pnpm. (L-move01)"}, nil},
 		{paths, root, []string{"Edit CLAUDE.md now to remove that line.", "Edit .claude/rules/src-api.md now"}, nil},
 		{paths, rules, []string{"Edit .claude/rules/src-api.md now to replace that line"}, nil},
 		{e, rules, []string{"Edit .claude/rules/src-api.md now to remove that line.", "Edit CLAUDE.md now to add"}, nil},
@@ -358,5 +369,24 @@ func TestAuditTool(t *testing.T) {
 	before := p.ledger()
 	if p.call("audit", `{}`); p.ledger() != before {
 		t.Error("audit changed the ledger")
+	}
+
+	// It lists 50 findings at most, and counts the rest.
+	b.Reset()
+	for range 60 {
+		b.WriteString("- Use pnpm.\n")
+	}
+	p.writeFile("CLAUDE.md", b.String())
+	text, _ = p.call("audit", `{}`)
+	if n := strings.Count(text, "\n- "); n != 50 || !strings.Contains(text, "\n9 more findings are not listed here") {
+		t.Errorf("with 59 findings the audit lists %d:\n%s", n, text)
+	}
+
+	// A ledger with a line the parser cannot read is still audited, with a
+	// note.
+	p.write(p.ledger() + "### L-bad001 · rule\nBroken.\n")
+	text, _ = p.call("audit", `{}`)
+	if !strings.Contains(text, "LEARNINGS.md has lines the plugin cannot read") {
+		t.Errorf("the audit of a partly readable ledger:\n%s", text)
 	}
 }

@@ -49,7 +49,7 @@ var catalog = []Tool{
 				"statement": {"type": "string", "description": "The learning in one sentence."},
 				"why": {"type": "string", "description": "The reason behind it, from what was said."},
 				"said_by": {"type": "string", "description": "Who made the decision or stated the rule, by name. When the person says they agreed or decided it with others, name them all, such as Ana and Sam. Leave it out when the person speaks only for themselves, and the git user is used. Names only, never an email address."},
-				"applies_to": {"type": "string", "description": "Where it applies: everywhere, paths <globs>, commands <patterns> or tasks <keywords>."},
+				"applies_to": {"type": "string", "description": "Where it applies: everywhere, paths <globs>, commands <patterns> or tasks <keywords>. A rule or decision about the whole project, such as which tool or library it uses, applies everywhere."},
 				"until": {"type": "string", "description": "What ends it, if anything: date <YYYY-MM-DD>, branch <name> is merged, tag <glob> exists, path <p> exists, path <p> is gone, or a condition in double quotes that only a person can confirm."},
 				"refs": {"type": "array", "items": {"type": "string"}, "description": "Files or commands the learning mentions, used to notice when it goes stale."},
 				"supersedes": {"type": "string", "description": "What this learning replaces: the id of a learning, such as L-k7q2m9, or a line of an instruction file as file:line, such as CLAUDE.md:12, as a refused call names it."},
