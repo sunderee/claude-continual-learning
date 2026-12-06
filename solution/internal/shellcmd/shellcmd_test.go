@@ -408,6 +408,16 @@ func TestSplitDepth(t *testing.T) {
 	if got := shellcmd.Split(line); !contains(got, "rm y") {
 		t.Error("Split did not read a script of 100 KiB in a line of 100 KiB")
 	}
+	// Nested scripts together are read up to the length of the line and
+	// 64 KiB more, and no further, however few levels deep.
+	line = `eval 'eval "echo ` + strings.Repeat("a", 20<<10) + `; rm y"'`
+	if got := shellcmd.Split(line); !contains(got, "rm y") {
+		t.Error("Split did not read two levels of 20 KiB in a line of 20 KiB")
+	}
+	line = `eval 'eval "echo ` + strings.Repeat("a", 100<<10) + `; rm y"'`
+	if got := shellcmd.Split(line); contains(got, "rm y") {
+		t.Error("Split read two levels of 100 KiB in a line of 100 KiB")
+	}
 	// Deeper nesting is not followed.
 	line = strings.Repeat("eval ", shellcmd.MaxDepth+1) + "rm x"
 	if got := shellcmd.Split(line); contains(got, "rm x") {
@@ -448,16 +458,16 @@ func TestSplitKeepsCommands(t *testing.T) {
 // words than its bytes allow.
 func TestSplitBudget(t *testing.T) {
 	for name, line := range map[string]string{
-		"$( 1M deep":        strings.Repeat("$(", 1<<20) + "rm x",
-		"( 1M deep":         strings.Repeat("(", 1<<20) + "rm x",
-		"backticks 64K":     strings.Repeat("`", 1<<16),
-		"eval 512K":         strings.Repeat("eval ", 1<<19) + "rm x",
-		"bash -c 64K":       strings.Repeat("bash -c ", 1<<16) + "'rm x'",
-		"<( 1M deep":        strings.Repeat("<(", 1<<20),
-		"here-docs 256K":    strings.Repeat("cat <<A ", 1<<18) + "\n",
-		"1 MiB of words":    strings.Repeat("rm x ", 1<<20/5),
-		"1 MiB of quotes":   strings.Repeat(`"'`, 1<<19),
-		"1 MiB of commands": strings.Repeat("a;", 1<<19),
+		"$( 1M deep":         strings.Repeat("$(", 1<<20) + "rm x",
+		"( 1M deep":          strings.Repeat("(", 1<<20) + "rm x",
+		"backticks 64K":      strings.Repeat("`", 1<<16),
+		"1 MiB of eval":      strings.Repeat("eval ", 1<<20/5) + "rm x",
+		"bash -c 64K":        strings.Repeat("bash -c ", 1<<16) + "'rm x'",
+		"<( 1M deep":         strings.Repeat("<(", 1<<20),
+		"1 MiB of here-docs": strings.Repeat("cat <<A ", 1<<20/8) + "\n",
+		"1 MiB of words":     strings.Repeat("rm x ", 1<<20/5),
+		"1 MiB of quotes":    strings.Repeat(`"'`, 1<<19),
+		"1 MiB of commands":  strings.Repeat("a;", 1<<19),
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()
