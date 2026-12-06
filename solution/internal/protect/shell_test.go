@@ -92,6 +92,10 @@ func TestShell(t *testing.T) {
 		{"rm .claude/continual-learning/state.json", ".", state},
 		{"find .claude/continual-learning -delete", ".", state},
 		{"find . -name x -fprint LEARNINGS.md", ".", ledger},
+		{"find . -maxdepth 0 -exec rm LEARNINGS.md \\;", ".", ledger},
+		{"find . -maxdepth 0 -exec sed -i s/a/b/ LEARNINGS.md ';'", ".", ledger},
+		{"find . -maxdepth 0 -ok tee .claude/continual-learning/state.json \\;", ".", state},
+		{"find sub -maxdepth 0 -execdir sudo rm ../LEARNINGS.md \\; -print", "sub", ledger},
 		{"vim LEARNINGS.md", ".", ledger},
 		{"code LEARNINGS.md", ".", ledger},
 		{"python3 tidy.py LEARNINGS.md", ".", ledger},
@@ -210,6 +214,9 @@ func TestShell(t *testing.T) {
 		{"cp LEARNINGS.md notes.md", ".", none},
 		{"find . -name '*.md'", ".", none},
 		{"find .claude/continual-learning -type f", ".", none},
+		{"find . -name '*.log' -exec rm {} +", ".", none},
+		{"find . -maxdepth 0 -exec grep -l pnpm LEARNINGS.md \\;", ".", none},
+		{"find . -exec cat {} \\; -exec wc -l LEARNINGS.md \\;", ".", none},
 		{"git add LEARNINGS.md", ".", none},
 		{"git add . && git commit -m 'Record a learning'", ".", none},
 		{"git commit -m 'x' LEARNINGS.md", ".", none},
@@ -331,6 +338,7 @@ var (
 		"cp S T", "cp -f S T", "mv -f S T", "ln -sf S T", "mv T moved",
 		"rm -f T", "rm -rf T", "sed -i.bak s/a/b/ T", "perl -pi -e s/a/b/ T",
 		"dd of=T </dev/null 2>/dev/null", "echo $(rm -f T)", "echo `rm -f T`",
+		"find . -maxdepth 0 -exec rm -rf T ';'", "find . -maxdepth 0 -exec sed -i.bak s/a/b/ T ';'",
 		"cat <<EOF > T\nx\nEOF", "cat > T <<'EOF'\nx\nEOF",
 	}
 	// nestedVerbs put T inside a quoted string, so they take only targets
