@@ -130,7 +130,7 @@ func sessionBrief(ctx context.Context, project string, environ []string, notices
 	if _, notice := ledger.Recorder(ctx, project, environ); notice != "" {
 		in.Notices = append(in.Notices, notice)
 	}
-	in.Notices = append(in.Notices, staleNotices(project, in.Ledger)...)
+	in.Notices = append(in.Notices, staleNotices(ctx, project, environ, in.Ledger)...)
 	return brief.SessionStart(in)
 }
 

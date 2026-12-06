@@ -220,12 +220,13 @@ func notRecorded(err error) error {
 }
 
 // keepTip keeps, in state.json, the commit the branch is at for the
-// learning id, which ends when the branch is merged: a branch merged and
-// deleted before the next check can then still be told merged. It is kept
-// only when git can tell it, and a failure only loses what the next check
-// would keep anyway, so the learning stays recorded.
+// learning id, which ends when the branch is merged, when the branch has a
+// commit of its own: a branch merged and deleted before the next check can
+// then still be told merged. It is kept only when git can tell it, and a
+// failure only loses what the next check would keep anyway, so the
+// learning stays recorded.
 func (l *learnings) keepTip(ctx context.Context, id, branch string) {
-	tip, err := until.Tip(ctx, l.project, l.environ, branch)
+	tip, err := until.OwnTip(ctx, l.project, l.environ, branch)
 	if err != nil || tip == "" {
 		return
 	}

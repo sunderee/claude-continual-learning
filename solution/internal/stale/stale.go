@@ -204,10 +204,10 @@ func (p *Project) command(ref string, words []string) (string, bool) {
 		return "", false
 	}
 	switch {
-	case strings.HasPrefix(script, "-") || p.unknown.scripts:
+	case strings.HasPrefix(script, "-") || p.unknown.scripts || p.scripts == nil:
+		// With no package.json at the root, the script may be a
+		// subfolder's, as in a monorepo.
 		return "", false
-	case p.scripts == nil:
-		return "`" + ref + "` runs the script " + script + ", but the project has no package.json", true
 	case !p.scripts[script]:
 		return "`" + ref + "` runs the script " + script + ", which package.json does not have", true
 	}
@@ -215,18 +215,47 @@ func (p *Project) command(ref string, words []string) (string, bool) {
 }
 
 // target checks the target a make command names: its first argument that
-// is no option and no assignment.
+// is no option, no option's value and no assignment. A command that reads
+// another folder's Makefile, or another Makefile, is not checked, since
+// that file may have any target.
 func (p *Project) target(ref string, args []string) (string, bool) {
-	i := slices.IndexFunc(args, func(a string) bool { return !strings.HasPrefix(a, "-") && !strings.Contains(a, "=") })
+	name := ""
+	for i := 0; i < len(args) && name == ""; i++ {
+		a := args[i]
+		option, _, _ := strings.Cut(a, "=")
+		switch {
+		case makeElsewhere[option] || strings.HasPrefix(a, "-C") || strings.HasPrefix(a, "-f") && !strings.HasPrefix(a, "--"):
+			return "", false
+		case makeValued[a]:
+			i++ // the value
+		case (a == "-j" || a == "-l") && i+1 < len(args) && isNumber(args[i+1]):
+			i++
+		case strings.HasPrefix(a, "-") || strings.Contains(a, "="):
+		default:
+			name = a
+		}
+	}
 	switch {
-	case i < 0 || p.unknown.targets:
+	case name == "" || p.unknown.targets || p.targets == nil:
+		// With no Makefile at the root, the target may be a subfolder's.
 		return "", false
-	case p.targets == nil:
-		return "`" + ref + "` runs the target " + args[i] + ", but the project has no Makefile", true
-	case !p.targets[args[i]]:
-		return "`" + ref + "` runs the target " + args[i] + ", which the Makefile does not have", true
+	case !p.targets[name]:
+		return "`" + ref + "` runs the target " + name + ", which the Makefile does not have", true
 	}
 	return "", false
+}
+
+// makeElsewhere are the options of make that name another folder or
+// Makefile; makeValued, those that take a value in the next word.
+var (
+	makeElsewhere = map[string]bool{"--directory": true, "--file": true, "--makefile": true}
+	makeValued    = map[string]bool{"-I": true, "-o": true, "-W": true, "--include-dir": true, "--old-file": true,
+		"--assume-old": true, "--what-if": true, "--new-file": true, "--assume-new": true}
+)
+
+// isNumber reports whether s is a run of digits.
+func isNumber(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
 }
 
 // extensions are those of the files a project's instructions name. A dot
@@ -251,6 +280,17 @@ func hasExtension(name string) bool {
 		return false
 	}
 	return !strings.EqualFold(ext, "js") || !unicode.IsUpper(rune(base[0]))
+}
+
+// PathOf returns the path ref names, relative to the project's root and
+// without a leading ./ or a trailing /, and true; or "" and false when ref
+// does not read as a path of the project, as Check reads it.
+func PathOf(ref string) (string, bool) {
+	ref = strings.TrimSpace(ref)
+	if !isPath(ref) {
+		return "", false
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(ref, "./"), "/"), true
 }
 
 // isPath reports whether ref reads as a path of the project: one word,

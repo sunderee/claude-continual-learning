@@ -57,6 +57,7 @@ type Checker struct {
 	// be told merged. Check keeps it up to date.
 	tips map[string]string
 
+	budget   time.Duration // how long it may spend on git: gitBudget
 	started  time.Time
 	defaults []string // commit ids of the default branch, local and remote
 	gitErr   error    // why git cannot answer, once known
@@ -77,7 +78,7 @@ func New(project string, environ []string, now time.Time, tips map[string]string
 	if tips == nil {
 		tips = map[string]string{}
 	}
-	return &Checker{project: project, environ: environ, now: now, tips: tips}
+	return &Checker{project: project, environ: environ, now: now, tips: tips, budget: gitBudget}
 }
 
 // CheckAll returns whether the end condition of each of es is met, as
@@ -87,6 +88,8 @@ func New(project string, environ []string, now time.Time, tips map[string]string
 // those left answer that they cannot tell, and over a few checks each
 // gets its turn.
 func (c *Checker) CheckAll(ctx context.Context, es []ledger.Entry) []Result {
+	ctx, cancel := c.gitContext(ctx)
+	defer cancel()
 	c.prepare(ctx, es)
 	results := make([]Result, len(es))
 	for _, i := range rand.Perm(len(es)) { //nolint:gosec // G404: an order to check in, not a secret
@@ -130,34 +133,30 @@ func (c *Checker) prepare(ctx context.Context, es []ledger.Entry) {
 	c.refs, c.merged = refs, merged
 }
 
-// fromRefs answers for a branch that prepare found, and keeps its tip. It
-// reports false for a branch prepare did not find, or did not look for.
-func (c *Checker) fromRefs(id, name string) (Result, bool) {
+// fromRefs returns where the branch name is, as prepare found it: its
+// tip, and whether the tip is in the default branch. found is false for a
+// branch prepare did not find, and ok false when prepare did not look.
+func (c *Checker) fromRefs(name string) (tip string, merged, found, ok bool) {
 	if c.refs == nil {
-		return Result{}, false
+		return "", false, false, false
 	}
 	for _, ref := range []string{"refs/heads/" + name, "refs/remotes/origin/" + name} {
-		tip, ok := c.refs[ref]
-		if !ok {
-			continue
+		if tip, found := c.refs[ref]; found {
+			return tip, len(c.merged[ref]) > 0, true, true
 		}
-		c.tips[id] = tip
-		for _, d := range c.merged[ref] {
-			// As in branch: a branch at the default branch's own commit
-			// has nothing of its own.
-			if tip != d {
-				return Result{Answer: Met, Why: "branch `" + name + "` is merged"}, true
-			}
-		}
-		return Result{Answer: NotMet}, true
 	}
-	return Result{}, false
+	return "", false, false, true
 }
 
 // Check returns whether the end condition of e is met. A learning with no
 // condition, or one only a person can confirm, is never met.
 func (c *Checker) Check(ctx context.Context, e ledger.Entry) Result {
 	u := e.Until
+	if u.Kind == ledger.UntilMerged || u.Kind == ledger.UntilTag {
+		var cancel context.CancelFunc
+		ctx, cancel = c.gitContext(ctx)
+		defer cancel()
+	}
 	switch u.Kind {
 	case ledger.UntilDate:
 		// The day is the clock's own, in its own time zone, as the store
@@ -174,7 +173,7 @@ func (c *Checker) Check(ctx context.Context, e ledger.Entry) Result {
 		ok, err := gitx.HasTag(ctx, c.project, c.environ, u.Arg)
 		switch {
 		case err != nil:
-			return Result{Answer: Unknown, Why: "git cannot list the tags here"}
+			return unknown(ctx, "git cannot list the tags here")
 		case ok:
 			return Result{Answer: Met, Why: u.String()}
 		}
@@ -213,83 +212,160 @@ func (c *Checker) path(u ledger.Until) Result {
 	return Result{Answer: NotMet}
 }
 
+// errNoTime is why a condition that needs git cannot tell once the time
+// given to git is spent.
+var errNoTime = errors.New("there was no time left to ask git in this check")
+
 // gitAllowed returns why git cannot be asked now, or nil.
 func (c *Checker) gitAllowed() error {
 	if c.started.IsZero() {
 		c.started = time.Now()
 	}
-	if time.Since(c.started) > gitBudget {
-		return errors.New("there was no time left to ask git in this check")
+	if time.Since(c.started) > c.budget {
+		return errNoTime
 	}
 	return nil
 }
 
+// gitContext returns ctx, done when the time given to git is spent, so
+// that a git call that takes longer is stopped.
+func (c *Checker) gitContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	_ = c.gitAllowed() // starts the clock
+	return context.WithDeadline(ctx, c.started.Add(c.budget))
+}
+
+// unknown is the Result for a condition git could not answer: why, or
+// errNoTime when git's time ran out in ctx.
+func unknown(ctx context.Context, why string) Result {
+	if ctx.Err() != nil {
+		why = errNoTime.Error()
+	}
+	return Result{Answer: Unknown, Why: why}
+}
+
 // branch checks whether the branch name is merged into the default
-// branch: whether its tip, or the tip last seen when it is gone, is in the
-// default branch's history, locally or on the remote origin.
+// branch. It is when a commit the plugin saw on the branch, outside the
+// default branch's history, is now in it, locally or on the remote
+// origin. tips keeps, for each learning, the last such commit, so that a
+// branch merged and then deleted can still be told merged. A branch made
+// from the default branch, with no commit of its own yet, is not merged
+// when the default branch moves past it.
 func (c *Checker) branch(ctx context.Context, id, name string) Result {
 	cond := "branch `" + name + "` is merged"
-	if r, ok := c.fromRefs(id, name); ok {
-		return r
-	}
-	if err := c.gitAllowed(); err != nil {
-		return Result{Answer: Unknown, Why: err.Error()}
-	}
-	defaults, err := c.defaultBranch(ctx)
-	if err != nil {
-		return Result{Answer: Unknown, Why: "the project is not in a git repository the plugin can read"}
-	}
-	if len(defaults) == 0 {
-		return Result{Answer: Unknown, Why: "the repository has no default branch the plugin knows: no origin/HEAD, main or master"}
-	}
-	// A branch prepare looked for and did not find is gone.
-	var tip string
-	if c.refs == nil {
-		if tip, err = c.tip(ctx, name); err != nil {
-			return Result{Answer: Unknown, Why: "git cannot read the branch `" + name + "`"}
+	tip, merged, found, prepared := c.fromRefs(name)
+	if !prepared {
+		var r Result
+		if tip, merged, r = c.locate(ctx, name); r.Answer == Unknown {
+			return r
 		}
+		found = tip != ""
 	}
-	gone := tip == ""
-	if gone {
-		tip = c.tips[id]
-	} else {
-		c.tips[id] = tip
-	}
-	if tip == "" {
+	kept := c.tips[id]
+	switch {
+	case found && !merged:
+		c.tips[id] = tip // its own work, not merged yet
+		return Result{Answer: NotMet}
+	case found && kept == "":
+		return Result{Answer: NotMet} // nothing of its own seen yet
+	case found && kept == tip:
+		return Result{Answer: Met, Why: cond}
+	case kept == "":
 		return Result{Answer: Unknown, Ask: true,
-			Why: "the branch `" + name + "` is not in this repository, and the plugin has not seen it, so it cannot tell whether it was merged"}
+			Why: "the branch `" + name + "` is not in this repository, and the plugin never saw a commit of its own on it, so it cannot tell whether it was merged"}
 	}
-	for _, d := range defaults {
-		// A branch at the default branch's own commit has nothing of its
-		// own: it was just made, or merged without a commit since.
-		if tip == d {
-			continue
-		}
-		in, err := gitx.IsAncestor(ctx, c.project, c.environ, tip, d)
-		if err != nil {
-			return Result{Answer: Unknown, Why: "git cannot compare the branch `" + name + "` with the default branch"}
-		}
-		if in {
-			return Result{Answer: Met, Why: cond}
-		}
-	}
-	if gone {
+	// The branch is gone, or now points into the default branch at a
+	// commit the plugin did not see on it: is the one it saw merged?
+	in, r := c.inDefault(ctx, kept)
+	switch {
+	case r.Answer == Unknown:
+		return r
+	case in:
+		return Result{Answer: Met, Why: cond}
+	case !found:
 		return Result{Answer: Unknown, Ask: true,
 			Why: "the branch `" + name + "` is gone, and its last commit is not in the default branch, as after a squash merge, so the plugin cannot tell whether it was merged"}
 	}
-	return Result{Answer: NotMet}
+	return Result{Answer: Unknown, Ask: true,
+		Why: "the branch `" + name + "` now points into the default branch, but not at a commit the plugin saw on it, as after a rebase, so it cannot tell whether it was merged"}
+}
+
+// locate returns the tip of the branch name, "" when it is gone, and
+// whether the tip is in the default branch, asking git for this branch
+// alone. When git cannot tell, it returns a Result that says why.
+func (c *Checker) locate(ctx context.Context, name string) (tip string, merged bool, r Result) {
+	if err := c.gitAllowed(); err != nil {
+		return "", false, Result{Answer: Unknown, Why: err.Error()}
+	}
+	tip, err := c.tip(ctx, name)
+	if err != nil {
+		return "", false, unknown(ctx, "git cannot read the branch `"+name+"`")
+	}
+	if tip == "" {
+		// Gone: the default branch must still be known for the kept tip.
+		_, r := c.inDefault(ctx, "")
+		return "", false, r
+	}
+	merged, r = c.inDefault(ctx, tip)
+	return tip, merged, r
+}
+
+// inDefault reports whether the commit id is in the history of the
+// default branch, local or on origin. With id "", it only checks that the
+// default branch is known. When git cannot tell, the Result says why.
+func (c *Checker) inDefault(ctx context.Context, id string) (bool, Result) {
+	if err := c.gitAllowed(); err != nil {
+		return false, Result{Answer: Unknown, Why: err.Error()}
+	}
+	defaults, err := c.defaultBranch(ctx)
+	if err != nil {
+		return false, unknown(ctx, "the project is not in a git repository the plugin can read")
+	}
+	if len(defaults) == 0 {
+		return false, Result{Answer: Unknown, Why: "the repository has no default branch the plugin knows: no origin/HEAD, main or master"}
+	}
+	if id == "" {
+		return false, Result{}
+	}
+	for _, d := range defaults {
+		in, err := gitx.IsAncestor(ctx, c.project, c.environ, id, d)
+		if err != nil {
+			return false, unknown(ctx, "git cannot compare a commit with the default branch")
+		}
+		if in {
+			return true, Result{}
+		}
+	}
+	return false, Result{}
 }
 
 // tip returns the commit of the branch name, locally or on the remote
 // origin, or "" when neither has it.
 func (c *Checker) tip(ctx context.Context, name string) (string, error) {
-	return Tip(ctx, c.project, c.environ, name)
+	return tip(ctx, c.project, c.environ, name)
 }
 
-// Tip returns the commit the branch name is at in the git repository of
+// OwnTip returns the commit the branch name is at in the git repository
+// of the folder project, when the branch has a commit of its own, outside
+// the default branch's history; else "". It is the commit a check keeps,
+// for a learning recorded now. environ is git's environment.
+func OwnTip(ctx context.Context, project string, environ []string, name string) (string, error) {
+	c := New(project, environ, time.Now(), nil)
+	ctx, cancel := c.gitContext(ctx)
+	defer cancel()
+	t, merged, r := c.locate(ctx, name)
+	if r.Answer == Unknown {
+		return "", errors.New(r.Why)
+	}
+	if merged {
+		return "", nil
+	}
+	return t, nil
+}
+
+// tip returns the commit the branch name is at in the git repository of
 // the folder project, locally or else on the remote origin, or "" when
 // neither has it. environ is git's environment.
-func Tip(ctx context.Context, project string, environ []string, name string) (string, error) {
+func tip(ctx context.Context, project string, environ []string, name string) (string, error) {
 	for _, ref := range []string{"refs/heads/" + name, "refs/remotes/origin/" + name} {
 		id, err := gitx.Commit(ctx, project, environ, ref)
 		if err == nil {

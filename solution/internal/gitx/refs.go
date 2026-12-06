@@ -136,3 +136,32 @@ func Refs(ctx context.Context, dir string, environ []string, merged string, name
 	}
 	return refs, nil
 }
+
+// Ignored returns those of paths, relative to dir, that git ignores there,
+// as the .gitignore files say, in one call. A path that starts with - is
+// left out, and one git prints in quotes, for the characters in it, is not
+// in the answer. Outside a repository it returns an error.
+func Ignored(ctx context.Context, dir string, environ []string, paths []string) (map[string]bool, error) {
+	args := []string{"-c", "core.quotePath=false", "check-ignore", "--"}
+	n := len(args)
+	for _, p := range paths {
+		if p != "" && !strings.HasPrefix(p, "-") {
+			args = append(args, p)
+		}
+	}
+	ignored := map[string]bool{}
+	if len(args) == n {
+		return ignored, nil
+	}
+	out, err := run(ctx, dir, environ, args...)
+	if errors.Is(err, ErrUnset) { // exit status 1: none is ignored
+		return ignored, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for p := range strings.Lines(out) {
+		ignored[strings.TrimSuffix(p, "\n")] = true
+	}
+	return ignored, nil
+}
