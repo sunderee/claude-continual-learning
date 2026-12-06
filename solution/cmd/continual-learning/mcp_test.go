@@ -66,8 +66,8 @@ func checkSession(t *testing.T, lines []string) {
 	if string(r.ID) != "1" || fmt.Sprint(names) != "[remember end recall guard audit]" {
 		t.Errorf("tools/list: id %s, tools %q", r.ID, names)
 	}
-	if r := parseResponse(t, lines[2]); string(r.ID) != "2" || !r.Result.IsError {
-		t.Errorf("tools/call: %s, want the stub's error result", lines[2])
+	if r := parseResponse(t, lines[2]); string(r.ID) != "2" || r.Result.IsError || !strings.Contains(lines[2], "No learning matches") {
+		t.Errorf("tools/call: %s, want recall's empty result", lines[2])
 	}
 }
 

@@ -32,9 +32,11 @@ func FullName(short string) string {
 	return prefix + short
 }
 
-// Catalog returns the plugin's tools in the order Claude sees them.
+// Catalog returns the plugin's tools in the order Claude sees them, bound
+// to no project, so remember and recall return an error: ForProject binds
+// them to a project's ledger.
 func Catalog() []Tool {
-	return slices.Clone(catalog)
+	return ForProject("", nil)
 }
 
 var catalog = []Tool{
@@ -58,7 +60,7 @@ var catalog = []Tool{
 			"required": ["kind", "statement", "why", "applies_to"],
 			"additionalProperties": false
 		}`,
-		Call: notBuilt("remember"),
+		// ForProject binds remember to a project's ledger.
 	},
 	{
 		Name: "end",
@@ -91,7 +93,7 @@ var catalog = []Tool{
 		}`,
 		ReadOnly:   true,
 		Idempotent: true,
-		Call:       notBuilt("recall"),
+		// ForProject binds recall to a project's ledger.
 	},
 	{
 		Name: "guard",

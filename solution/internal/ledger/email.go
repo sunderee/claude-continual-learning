@@ -3,6 +3,7 @@ package ledger
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -46,10 +47,8 @@ func checkEmails(e *Entry) error {
 		{"refs", e.Refs},
 	}
 	for _, f := range fields {
-		for _, s := range f.texts {
-			if holdsEmail(s) {
-				return &FieldError{Field: f.name, Err: ErrEmailAddress}
-			}
+		if slices.ContainsFunc(f.texts, holdsEmail) {
+			return &FieldError{Field: f.name, Err: ErrEmailAddress}
 		}
 	}
 	return nil

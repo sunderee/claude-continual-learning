@@ -1,7 +1,55 @@
 package tools
 
-// maxRecall is the most learnings recall returns.
-const maxRecall = 0
+import (
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
 
-// ForProject returns the catalog bound to the ledger of project.
-func ForProject(project string, environ []string) []Tool { return Catalog() }
+	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
+)
+
+// learnings carries out the tools that read and change a project's
+// ledger. It holds no ledger between calls: each call reads the file as
+// it is then, and the store changes it under its lock.
+type learnings struct {
+	project string
+	environ []string
+}
+
+// errNoProject is the error of a tool whose server Claude Code started
+// with no project folder.
+var errNoProject = errors.New("the plugin's tool server has no project folder, since Claude Code named none, so there is no LEARNINGS.md to use")
+
+// ForProject returns the plugin's tools in the order Claude sees them,
+// with each built tool bound to the ledger of project, the absolute path
+// of the project's root folder, or "" when Claude Code names none.
+// environ, as NAME=value, is the environment the secret check and git
+// take values from.
+func ForProject(project string, environ []string) []Tool {
+	l := &learnings{project: project, environ: environ}
+	tools := slices.Clone(catalog)
+	for i := range tools {
+		switch tools[i].Name {
+		case "remember":
+			tools[i].Call = l.remember
+		case "recall":
+			tools[i].Call = l.recall
+		}
+	}
+	return tools
+}
+
+// store returns the store of the project's ledger.
+func (l *learnings) store() (*ledger.Store, error) {
+	if l.project == "" || !filepath.IsAbs(l.project) {
+		return nil, errNoProject
+	}
+	return ledger.NewStore(l.project, l.environ), nil
+}
+
+// oneLine returns s with each run of white space, line and paragraph
+// breaks included, made one space, and none at either end.
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}

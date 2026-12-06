@@ -222,12 +222,12 @@ func TestRememberRefuses(t *testing.T) {
 		{"no kind", `{"statement":"Use pnpm.","why":"x"}`, "kind"},
 		{"a malformed until", `{"kind":"rule","statement":"Use pnpm.","why":"x","until":"when it is done"}`, "until"},
 		{"an impossible date", `{"kind":"rule","statement":"Use pnpm.","why":"x","until":"date 2027-02-30"}`, "until"},
-		{"a malformed scope", `{"kind":"rule","statement":"Use pnpm.","why":"x","applies_to":"folders src"}`, "applies to"},
-		{"a scope with no items", `{"kind":"rule","statement":"Use pnpm.","why":"x","applies_to":"paths"}`, "applies to"},
-		{"a ref with a backtick", `{"kind":"rule","statement":"Use pnpm.","why":"x","refs":["a`+"`"+`b"]}`, "refs"},
+		{"a malformed scope", `{"kind":"rule","statement":"Use pnpm.","why":"x","applies_to":"folders src"}`, "applies_to"},
+		{"a scope with no items", `{"kind":"rule","statement":"Use pnpm.","why":"x","applies_to":"paths"}`, "applies_to"},
+		{"a ref with a backtick", `{"kind":"rule","statement":"Use pnpm.","why":"x","refs":["a` + "`" + `b"]}`, "refs"},
 		{"a statement that reads as a heading", `{"kind":"rule","statement":"# Use pnpm","why":"x"}`, "statement"},
 		{"a statement that reads as a field", `{"kind":"rule","statement":"- Guard: block since 2026-01-01","why":"x"}`, "statement"},
-		{"a name with an email address", `{"kind":"rule","statement":"Use pnpm.","why":"x","said_by":"ana@example.com"}`, "said by"},
+		{"a name with an email address", `{"kind":"rule","statement":"Use pnpm.","why":"x","said_by":"ana@example.com"}`, "said_by"},
 		{"an email address in why", `{"kind":"rule","statement":"Use pnpm.","why":"ana@example.com asked."}`, "why"},
 		{"a reason over 500 characters", `{"kind":"rule","statement":"Use pnpm.","why":"` + strings.Repeat("a", 10_000) + `"}`, "why"},
 		{"refs of the wrong type", `{"kind":"rule","statement":"Use pnpm.","why":"x","refs":"src/"}`, "refs"},
@@ -241,8 +241,8 @@ func TestRememberRefuses(t *testing.T) {
 			if !isErr {
 				t.Fatalf("recorded: %s", text)
 			}
-			if !strings.Contains(text, tc.want) || !strings.HasPrefix(text, "Not recorded") {
-				t.Errorf("error %q, want one that starts Not recorded and names %q", text, tc.want)
+			if !strings.Contains(text, tc.want) || !strings.HasPrefix(text, "not recorded") {
+				t.Errorf("error %q, want one that starts not recorded and names %q", text, tc.want)
 			}
 			if got := p.ledger(); got != "" {
 				t.Errorf("LEARNINGS.md was written:\n%s", got)

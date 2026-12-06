@@ -50,6 +50,7 @@ func TestRecall(t *testing.T) {
 		{"another case", `{"query":"DATE-FNS"}`, []string{"L-d4t3f5"}},
 		{"ended learnings too", `{"query":"moment.js"}`, []string{"L-d4t3f5", "L-m0m3nt"}},
 		{"the best match first", `{"query":"moment.js heavy bundle"}`, []string{"L-d4t3f5", "L-m0m3nt"}},
+		{"a later learning that matches more words first", `{"query":"joi bundle typescript"}`, []string{"L-z0d1v4", "L-d4t3f5"}},
 		{"a path under a glob", `{"path":"src/api/users/create.ts"}`, []string{"L-z0d1v4"}},
 		{"an absolute path in the project", `{"path":` + jsonString(abs) + `}`, []string{"L-z0d1v4"}},
 		{"a command", `{"command":"cd app && npm install lodash"}`, []string{"L-pn9m4x"}},
