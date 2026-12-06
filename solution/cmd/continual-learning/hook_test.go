@@ -197,6 +197,75 @@ func TestHookAllowsOwnTools(t *testing.T) {
 	}
 }
 
+// TestHookProtectsFiles: through the program's entry point, an edit of the
+// ledger and a shell command that writes it are refused, a token put into
+// CLAUDE.md is refused without the token in the answer, and reading the
+// ledger gets no answer.
+func TestHookProtectsFiles(t *testing.T) {
+	token := "ghp_" + strings.Repeat("aB3", 12)
+	tests := []struct {
+		payload string
+		input   map[string]any
+		want    string // in the reason; "" for no answer
+	}{
+		{"pre-tool-use-edit.json", map[string]any{"file_path": "LEARNINGS.md", "old_string": "a", "new_string": "b", "replace_all": false}, "mcp__plugin_continual-learning_learnings__remember"},
+		{"pre-tool-use-write.json", map[string]any{"file_path": ".claude/continual-learning/state.json", "content": "{}"}, ".claude/continual-learning/"},
+		{"pre-tool-use-bash.json", map[string]any{"command": "echo x >> LEARNINGS.md", "description": "x"}, "mcp__plugin_continual-learning_learnings__remember"},
+		{"pre-tool-use-write.json", map[string]any{"file_path": "CLAUDE.md", "content": "Deploy with " + token}, "known token formats"},
+		{"pre-tool-use-read.json", map[string]any{"file_path": "LEARNINGS.md"}, ""},
+		{"pre-tool-use-edit.json", map[string]any{"file_path": "notes.md", "old_string": "a", "new_string": "b", "replace_all": false}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.payload, func(t *testing.T) {
+			project := t.TempDir()
+			recorded, err := os.ReadFile(filepath.Join(payloadDir, tt.payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var event map[string]any
+			if err := json.Unmarshal(recorded, &event); err != nil {
+				t.Fatal(err)
+			}
+			event["cwd"] = project
+			event["tool_input"] = tt.input
+			in, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"hook"}, bytes.NewReader(in), &stdout, &stderr, env(map[string]string{"CLAUDE_PROJECT_DIR": project}))
+			if code != 0 || stderr.Len() > 0 {
+				t.Errorf("exit %d, stderr %q; want 0 and nothing", code, stderr.String())
+			}
+			if log := errorLog(t, project); log != "" {
+				t.Errorf("errors.log = %q, want none", log)
+			}
+			if tt.want == "" {
+				if stdout.Len() > 0 {
+					t.Errorf("stdout = %q, want no answer", stdout.String())
+				}
+				return
+			}
+			var answer struct {
+				Output struct {
+					Event    string `json:"hookEventName"`
+					Decision string `json:"permissionDecision"`
+					Reason   string `json:"permissionDecisionReason"`
+				} `json:"hookSpecificOutput"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil {
+				t.Fatalf("stdout %q: %v", stdout.String(), err)
+			}
+			if answer.Output.Event != "PreToolUse" || answer.Output.Decision != "deny" || !strings.Contains(answer.Output.Reason, tt.want) {
+				t.Errorf("answer = %+v, want a deny whose reason holds %q", answer.Output, tt.want)
+			}
+			if strings.Contains(stdout.String(), token) {
+				t.Errorf("the answer holds the token: %q", stdout.String())
+			}
+		})
+	}
+}
+
 // execHook runs the binary's hook role on input in project and returns what
 // it printed, how long it took and the process state.
 func execHook(t *testing.T, bin, project string, input []byte) (string, time.Duration, *os.ProcessState) {

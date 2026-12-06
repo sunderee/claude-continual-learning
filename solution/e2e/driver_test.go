@@ -198,7 +198,12 @@ func (r *run) writeFile(name, content string) {
 
 // ledger returns the project's LEARNINGS.md, or "" if there is none.
 func (r *run) ledger() string {
-	data, err := os.ReadFile(filepath.Join(r.project, "LEARNINGS.md"))
+	return r.readFile("LEARNINGS.md")
+}
+
+// readFile returns a file of the project, or "" if there is none.
+func (r *run) readFile(name string) string {
+	data, err := os.ReadFile(filepath.Join(r.project, filepath.FromSlash(name)))
 	if errors.Is(err, os.ErrNotExist) {
 		return ""
 	}

@@ -1,0 +1,420 @@
+package shellcmd_test
+
+import (
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sunderee/claude-continual-learning/solution/internal/shellcmd"
+)
+
+// plain matches a word that renders without quotes: printable ASCII
+// without spaces, double quotes and backslashes.
+var plain = regexp.MustCompile(`^[!#-\[\]-~]+$`)
+
+// word renders w for a test table: its text, quoted unless plain, inside
+// {{ }} when it is dynamic, glob( ) around its pattern when it is one, and
+// home( ) around that when it starts with the home folder.
+func word(w shellcmd.Word) string {
+	s := w.Text
+	if !plain.MatchString(s) {
+		s = strconv.Quote(s)
+	}
+	if w.Dynamic {
+		return "{{" + s + "}}"
+	}
+	if w.Pattern != "" {
+		s = "glob(" + w.Pattern + ")"
+	}
+	if w.Home {
+		s = "home(" + s + ")"
+	}
+	return s
+}
+
+// render renders a command for a test table: an @ before each folder it
+// runs in, then its words, then its redirections.
+func render(c shellcmd.Command) string {
+	var parts []string
+	for _, d := range c.Dirs {
+		parts = append(parts, "@"+word(d))
+	}
+	for _, a := range c.Args {
+		parts = append(parts, word(a))
+	}
+	for _, r := range c.Redirects {
+		parts = append(parts, r.Op+word(r.Target))
+	}
+	return strings.Join(parts, " ")
+}
+
+func renderAll(cmds []shellcmd.Command) []string {
+	out := []string{}
+	for _, c := range cmds {
+		out = append(out, render(c))
+	}
+	return out
+}
+
+type splitCase struct {
+	line string
+	want []string
+}
+
+func checkSplit(t *testing.T, tests []splitCase) {
+	t.Helper()
+	for _, tt := range tests {
+		got := renderAll(shellcmd.Split(tt.line))
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("Split(%q)\n got %q\nwant %q", tt.line, got, tt.want)
+		}
+	}
+}
+
+func TestSplitWords(t *testing.T) {
+	checkSplit(t, []splitCase{
+		{"", []string{}},
+		{" \t\n ", []string{}},
+		{"rm -f LEARNINGS.md", []string{"rm -f LEARNINGS.md"}},
+		{`echo "a b" 'c d' e\ f`, []string{`echo "a b" "c d" "e f"`}},
+		{`r''m x`, []string{"rm x"}},
+		{`\rm x`, []string{"rm x"}},
+		{`"r"m x`, []string{"rm x"}},
+		{`rm LEARN'INGS'.md`, []string{"rm LEARNINGS.md"}},
+		{`rm LEARNINGS\.md`, []string{"rm LEARNINGS.md"}},
+		{"rm LEARN\\\nINGS.md", []string{"rm LEARNINGS.md"}},
+		{`echo "a\"b" "a\$b" "a\\b" "a\xb"`, []string{`echo "a\"b" a$b "a\\b" "a\\xb"`}},
+		{`echo 'it'"'"'s'`, []string{`echo it's`}},
+		{`echo 'a\b'`, []string{`echo "a\\b"`}},
+		{`echo $'a\'b' $'a\nb' $"c"`, []string{`echo a'b "a\nb" c`}},
+		{`echo '$x' \$x`, []string{`echo $x $x`}},
+		{`echo $ a$`, []string{`echo $ a$`}},
+		{`echo ""`, []string{`echo ""`}},
+		{"echo x # > LEARNINGS.md", []string{"echo x"}},
+		{"echo a#b", []string{"echo a#b"}},
+		{"# rm x\nls", []string{"ls"}},
+		{"echo x;#c\nls", []string{"echo x", "ls"}},
+		{`echo '#' "#"`, []string{`echo # #`}},
+	})
+}
+
+func TestSplitSeparators(t *testing.T) {
+	checkSplit(t, []splitCase{
+		{"a && b || c; d | e |& f & g", []string{"a", "b", "c", "d", "e", "f", "g"}},
+		{"a\nb\r\nc", []string{"a", "b", "c"}},
+		{"a;;b", []string{"a", "b"}},
+		{"a;&b;;&c", []string{"a", "b", "c"}},
+		{"a&&b", []string{"a", "b"}},
+		{"a ; ; b", []string{"a", "b"}},
+		{"! rm x", []string{"rm x"}},
+		{"if [ -f x ]; then rm x; elif true; then :; else rm y; fi", []string{"[ -f x ]", "rm x", "true", ":", "rm y"}},
+		{"while read l; do rm \"$l\"; done", []string{"read l", "rm {{$l}}"}},
+		{"for f in *.md; do cat \"$f\"; done", []string{"for f in glob(*.md)", "cat {{$f}}"}},
+		{"{ rm x; }", []string{"rm x"}},
+		{"f() { rm x; }", []string{"f", "rm x"}},
+		{"case $x in a) rm y;; esac", []string{"case {{$x}} in a", "rm y"}},
+	})
+}
+
+func TestSplitRedirects(t *testing.T) {
+	checkSplit(t, []splitCase{
+		{"echo x > out", []string{"echo x >out"}},
+		{"echo x>out", []string{"echo x >out"}},
+		{"echo x >> out", []string{"echo x >>out"}},
+		{"echo x >| out", []string{"echo x >|out"}},
+		{"echo x &> out", []string{"echo x &>out"}},
+		{"echo x &>> out", []string{"echo x &>>out"}},
+		{"cat <> out", []string{"cat <>out"}},
+		{"cat < in", []string{"cat <in"}},
+		{"cmd 2> err 2>>err2 1>out", []string{"cmd >err >>err2 >out"}},
+		{"cmd 2>&1 >&2 <&3 >&- 1>&2", []string{"cmd"}},
+		{"cmd >&out", []string{"cmd >&out"}},
+		{"cmd {fd}>out", []string{"cmd >out"}},
+		{">out echo x", []string{"echo x >out"}},
+		{"> out", []string{">out"}},
+		{": > out", []string{": >out"}},
+		{"echo x 2 > out", []string{"echo x 2 >out"}},
+		{"echo x a2>out", []string{"echo x a2 >out"}},
+		{`echo x > "a b"`, []string{`echo x >"a b"`}},
+		{"echo x > $f", []string{"echo x >{{$f}}"}},
+		// zsh writes with these, where bash would read a file named !x.
+		{"echo x >! out", []string{"echo x >!out"}},
+		{"echo x >>! out", []string{"echo x >>!out"}},
+		{"echo x >>| out", []string{"echo x >>|out"}},
+		{"echo x &>| out", []string{"echo x &>|out"}},
+		{"A=1 > out", []string{">out"}},
+		{"A=1", []string{}},
+	})
+}
+
+func TestSplitHereDocuments(t *testing.T) {
+	checkSplit(t, []splitCase{
+		{"cat <<EOF > out\nrm LEARNINGS.md\nEOF\nls", []string{"cat >out", "ls"}},
+		{"cat << EOF\nrm x\nEOF\nls", []string{"cat", "ls"}},
+		{"cat <<'EOF'\nrm x $(rm y)\nEOF\nls", []string{"cat", "ls"}},
+		{"cat <<\"E O\"\nrm x\nE O\nls", []string{"cat", "ls"}},
+		{"cat <<-EOF\n\trm x\n\tEOF\nls", []string{"cat", "ls"}},
+		{"cat <<EOF\nrm x\n EOF\nEOF\nls", []string{"cat", "ls"}},
+		{"cat <<A <<B\nrm a\nA\nrm b\nB\nls", []string{"cat", "ls"}},
+		{"cat <<A; rm x\nbody\nA\nls", []string{"cat", "rm x", "ls"}},
+		{"cat <<EOF\nrm x", []string{"cat"}},
+		{"cat <<EOF\nit's\nEOF\nrm y", []string{"cat", "rm y"}},
+		{`cat <<< "rm x"`, []string{"cat"}},
+		{"x=$(cat <<EOF\nrm y\nEOF\n)", []string{"cat"}},
+	})
+}
+
+func TestSplitSubstitutions(t *testing.T) {
+	checkSplit(t, []splitCase{
+		{"echo $(rm x)", []string{"rm x", `echo {{"$(rm x)"}}`}},
+		{"echo `rm x`", []string{"rm x", "echo {{\"`rm x`\"}}"}},
+		{"echo \"$(rm x)\"", []string{"rm x", `echo {{"$(rm x)"}}`}},
+		{"echo \"`rm x`\"", []string{"rm x", "echo {{\"`rm x`\"}}"}},
+		{"echo $(echo $(rm x))", []string{"rm x", `echo {{"$(rm x)"}}`, `echo {{"$(echo $(rm x))"}}`}},
+		{"echo `echo \\`rm x\\``", []string{"rm x", "echo {{\"`rm x`\"}}", "echo {{\"`echo \\\\`rm x\\\\``\"}}"}},
+		{"diff <(cat a) b", []string{"cat a", "diff {{\"<(cat a)\"}} b"}},
+		{"tee >(cat > out)", []string{"cat >out", "tee {{\">(cat > out)\"}}"}},
+		{"echo $((1+2)) $((x))", []string{"echo {{$((1+2))}} {{$((x))}}"}},
+		{"echo ${x:-y} $x/y \"$x\" ${#x}", []string{"echo {{${x:-y}}} {{$x/y}} {{$x}} {{${#x}}}"}},
+		{"echo $(rm x", []string{"rm x", "echo {{\"$(rm x\"}}"}},
+		{"rm x) ; rm y", []string{"rm x", "rm y"}},
+		{"$(rm x) y", []string{"rm x", `{{"$(rm x)"}} y`}},
+		{"echo $(case x in a) rm y;; esac)", []string{"case x in a", "rm y", `echo {{"$(case x in a) rm y;; esac)"}}`}},
+	})
+}
+
+func TestSplitDirs(t *testing.T) {
+	checkSplit(t, []splitCase{
+		{"cd sub && rm x", []string{"cd sub", "@sub rm x"}},
+		{"cd a; cd b; rm x", []string{"cd a", "@a cd b", "@a @b rm x"}},
+		{"(cd sub; rm x); rm y", []string{"cd sub", "@sub rm x", "rm y"}},
+		{"(cd sub && (cd a); rm x); rm y", []string{"cd sub", "@sub cd a", "@sub rm x", "rm y"}},
+		{"cd sub | rm x", []string{"cd sub", "rm x"}},
+		{"rm x | cd sub; rm y", []string{"rm x", "cd sub", "rm y"}},
+		{"cd sub & rm x", []string{"cd sub", "rm x"}},
+		{"cd; rm x", []string{"cd", "@home(~) rm x"}},
+		{"cd ~/a; rm x", []string{"cd home(~/a)", "@home(~/a) rm x"}},
+		{"cd -; rm x", []string{"cd -", "@{{-}} rm x"}},
+		{"cd $D && rm x", []string{"cd {{$D}}", "@{{$D}} rm x"}},
+		{"cd -P sub && rm x", []string{"cd -P sub", "@sub rm x"}},
+		{"cd -- -x && rm x", []string{"cd -- -x", "@-x rm x"}},
+		{"pushd sub; rm x; popd; rm y", []string{"pushd sub", "@sub rm x", "@sub popd", "@sub @{{popd}} rm y"}},
+		{"$(cd sub; rm x); rm y", []string{"cd sub", "@sub rm x", "{{\"$(cd sub; rm x)\"}}", "rm y"}},
+		{"{ cd sub; rm x; }; rm y", []string{"cd sub", "@sub rm x", "@sub rm y"}},
+		{"if cd sub; then rm x; fi", []string{"cd sub", "@sub rm x"}},
+		{"env -C sub rm x; rm y", []string{"@sub rm x", "rm y"}},
+		// cd through a wrapper that is a program of its own changes no folder.
+		{"sudo cd sub; rm x", []string{"cd sub", "rm x"}},
+		{"env cd sub; rm x", []string{"cd sub", "rm x"}},
+		{"command cd sub; rm x", []string{"cd sub", "@sub rm x"}},
+		{"time cd sub; rm x", []string{"cd sub", "@sub rm x"}},
+	})
+}
+
+func TestSplitWrappers(t *testing.T) {
+	checkSplit(t, []splitCase{
+		{"sudo rm x", []string{"rm x"}},
+		{"sudo -u root -E rm x", []string{"rm x"}},
+		{"sudo -- rm x", []string{"rm x"}},
+		{"env A=1 B=2 rm x", []string{"rm x"}},
+		{"env -i -u A rm x", []string{"rm x"}},
+		{"env --unset=A -- rm x", []string{"rm x"}},
+		{"A=1 B=$(rm y) rm x", []string{"rm y", "rm x"}},
+		{"command rm x", []string{"rm x"}},
+		{"command -p rm x", []string{"rm x"}},
+		{"builtin cd sub; rm x", []string{"cd sub", "@sub rm x"}},
+		{"exec rm x", []string{"rm x"}},
+		{"exec -a name rm x", []string{"rm x"}},
+		{"nohup rm x", []string{"rm x"}},
+		{"time rm x", []string{"rm x"}},
+		{"time -p rm x", []string{"rm x"}},
+		{"nice rm x", []string{"rm x"}},
+		{"nice -n 5 rm x", []string{"rm x"}},
+		{"nice -5 rm x", []string{"rm x"}},
+		{"timeout 5 rm x", []string{"rm x"}},
+		{"timeout -s KILL -k 1 5 rm x", []string{"rm x"}},
+		{"timeout --signal=KILL 5s rm x", []string{"rm x"}},
+		{"stdbuf -oL rm x", []string{"rm x"}},
+		{"stdbuf -o L rm x", []string{"rm x"}},
+		{"doas rm x", []string{"rm x"}},
+		{"doas -u root rm x", []string{"rm x"}},
+		{"sudo env A=1 nohup command rm x", []string{"rm x"}},
+		{"/usr/bin/sudo /bin/rm x", []string{"/bin/rm x"}},
+		{"'sudo' rm x", []string{"rm x"}},
+		// A wrapper with nothing to run is the command.
+		{"env", []string{"env"}},
+		{"env A=1", []string{"env A=1"}},
+		{"sudo -v", []string{"sudo -v"}},
+		{"time", []string{"time"}},
+	})
+}
+
+func TestSplitNestedScripts(t *testing.T) {
+	checkSplit(t, []splitCase{
+		{"bash -c 'rm x'", []string{`bash -c "rm x"`, "rm x"}},
+		{"sh -c \"rm x\" arg0 arg1", []string{`sh -c "rm x" arg0 arg1`, "rm x"}},
+		{"bash -lc 'cd sub && rm x'", []string{`bash -lc "cd sub && rm x"`, "cd sub", "@sub rm x"}},
+		{"bash -o pipefail -c 'rm x'", []string{`bash -o pipefail -c "rm x"`, "rm x"}},
+		{"bash -e -c 'rm x'", []string{`bash -e -c "rm x"`, "rm x"}},
+		{"/bin/zsh -c 'rm x'", []string{`/bin/zsh -c "rm x"`, "rm x"}},
+		{"dash -c 'rm x'", []string{`dash -c "rm x"`, "rm x"}},
+		{"bash --norc -c 'rm x'", []string{`bash --norc -c "rm x"`, "rm x"}},
+		{"bash script.sh", []string{"bash script.sh"}},
+		{"bash -c", []string{"bash -c"}},
+		{"bash -- -c", []string{"bash -- -c"}},
+		{"eval 'rm x'", []string{`eval "rm x"`, "rm x"}},
+		{"eval rm x", []string{"eval rm x", "rm x"}},
+		{"cd sub && bash -c 'rm x'", []string{"cd sub", `@sub bash -c "rm x"`, "@sub rm x"}},
+		{"sudo bash -c 'rm x'", []string{`bash -c "rm x"`, "rm x"}},
+		{"bash -c 'cd sub'; rm x", []string{`bash -c "cd sub"`, "cd sub", "rm x"}},
+		{"eval 'cd sub'; rm x", []string{`eval "cd sub"`, "cd sub", "@sub rm x"}},
+	})
+}
+
+func TestSplitPatterns(t *testing.T) {
+	checkSplit(t, []splitCase{
+		{"rm *.md", []string{"rm glob(*.md)"}},
+		{"rm '*'.md", []string{"rm *.md"}},
+		{`rm "a"*`, []string{"rm glob(a*)"}},
+		{`rm \*x*`, []string{`rm glob(\*x*)`}},
+		{`rm '[a]'?`, []string{`rm glob(\[a]?)`}},
+		{"rm [ab].md", []string{"rm glob([ab].md)"}},
+		{"rm ~/x", []string{"rm home(~/x)"}},
+		{"rm ~", []string{"rm home(~)"}},
+		{"rm '~/x'", []string{"rm ~/x"}},
+		{`rm \~/x`, []string{"rm ~/x"}},
+		{"rm ~user/x", []string{"rm {{~user/x}}"}},
+		{"rm a~b", []string{"rm a~b"}},
+		{"rm ~/*.md", []string{"rm home(glob(~/*.md))"}},
+		{"rm {a,b}.md", []string{"rm {{{a,b}.md}}"}},
+		{"rm '{a,b}'.md", []string{"rm {a,b}.md"}},
+		{"rm $x*", []string{"rm {{$x*}}"}},
+	})
+}
+
+// TestSplitIsTotal: Split takes any input, ends, and gives words only from
+// it. Unclosed quotes, substitutions and here-documents run to the end.
+func TestSplitIsTotal(t *testing.T) {
+	checkSplit(t, []splitCase{
+		{"rm 'x", []string{"rm x"}},
+		{`rm "x`, []string{"rm x"}},
+		{"rm `x", []string{"x", "rm {{`x}}"}},
+		{`rm x\`, []string{`rm "x\\"`}},
+		{"rm $'x", []string{"rm x"}},
+		{"rm ${x", []string{"rm {{${x}}"}},
+		{"rm $((x", []string{"rm {{$((x}}"}},
+		{"))) ;; || && rm x", []string{"rm x"}},
+		{"rm \x00x \xff", []string{"rm \"\\x00x\" \"\\xff\""}},
+	})
+}
+
+// TestSplitDepth: nesting is followed to a fixed depth, deeper than any
+// command a person writes, and no further, so no input can make Split
+// recurse without end or take time that grows faster than the input.
+func TestSplitDepth(t *testing.T) {
+	// Shallow nesting is followed.
+	line := "rm x"
+	for range 4 {
+		line = "bash -c " + strconv.Quote(line)
+	}
+	if got := shellcmd.Split(line); !slices.ContainsFunc(got, func(c shellcmd.Command) bool { return render(c) == "rm x" }) {
+		t.Errorf("Split did not follow four levels of bash -c: %q", renderAll(got))
+	}
+	line = strings.Repeat("eval ", 4) + "rm x"
+	if got := shellcmd.Split(line); !slices.ContainsFunc(got, func(c shellcmd.Command) bool { return render(c) == "rm x" }) {
+		t.Errorf("Split did not follow four levels of eval: %q", renderAll(got))
+	}
+
+	for name, line := range map[string]string{
+		"$( 1M deep":        strings.Repeat("$(", 1<<20) + "rm x",
+		"( 1M deep":         strings.Repeat("(", 1<<20) + "rm x",
+		"backticks 64K":     strings.Repeat("`", 1<<16),
+		"eval 512K":         strings.Repeat("eval ", 1<<19) + "rm x",
+		"bash -c 64K":       strings.Repeat("bash -c ", 1<<16) + "'rm x'",
+		"<( 1M deep":        strings.Repeat("<(", 1<<20),
+		"here-docs 256K":    strings.Repeat("cat <<A ", 1<<18) + "\n",
+		"4 MiB of words":    strings.Repeat("rm x ", 4<<20/5),
+		"4 MiB of quotes":   strings.Repeat(`"'`, 2<<20),
+		"4 MiB of commands": strings.Repeat("a;", 2<<20),
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			cmds := shellcmd.Split(line)
+			if took := time.Since(start); took > 2*time.Second {
+				t.Errorf("Split took %v", took)
+			}
+			words := 0
+			for _, c := range cmds {
+				words += len(c.Args) + len(c.Redirects)
+			}
+			if words > maxWords(line) {
+				t.Errorf("Split gave %d words for %d bytes", words, len(line))
+			}
+		})
+	}
+}
+
+// maxWords is the most words Split may give for line: each byte starts at
+// most one word at each depth of nesting it follows.
+func maxWords(line string) int {
+	return shellcmd.MaxDepth * (len(line) + 1)
+}
+
+func TestCommandName(t *testing.T) {
+	for line, want := range map[string]string{
+		"rm x":           "rm",
+		"/bin/rm x":      "rm",
+		"./scripts/x.sh": "x.sh",
+		"> out":          "",
+		"$(x) y":         "",
+	} {
+		cmds := shellcmd.Split(line)
+		if got := cmds[len(cmds)-1].Name(); got != want {
+			t.Errorf("Split(%q): Name() = %q, want %q", line, got, want)
+		}
+	}
+}
+
+func TestRedirectWrites(t *testing.T) {
+	for op, want := range map[string]bool{
+		">": true, ">>": true, ">|": true, "&>": true, "&>>": true, "<>": true, ">&": true,
+		">!": true, ">>!": true, ">>|": true, "&>|": true, "&>!": true, "&>>|": true, "&>>!": true,
+		"<": false,
+	} {
+		if got := (shellcmd.Redirect{Op: op}).Writes(); got != want {
+			t.Errorf("Redirect{Op: %q}.Writes() = %v, want %v", op, got, want)
+		}
+	}
+}
+
+func FuzzSplit(f *testing.F) {
+	for _, seed := range []string{
+		"rm -f LEARNINGS.md", "echo x >> LEARNINGS.md", "cat <<EOF > x\nEOF\n",
+		"bash -c 'cd sub && rm x'", "echo $(rm `x`) <(y) >(z)", "env -C a sudo -u r nice -n 1 rm x",
+		"case $x in a) b;; esac", "cd ~ && rm *.md {a,b}", "$'\\'' \"\\\"\"",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, line string) {
+		cmds := shellcmd.Split(line)
+		again := shellcmd.Split(line)
+		if !slices.Equal(renderAll(cmds), renderAll(again)) {
+			t.Fatalf("Split(%q) gave two answers", line)
+		}
+		words := 0
+		for _, c := range cmds {
+			words += len(c.Args) + len(c.Redirects)
+			for _, w := range c.Args {
+				if w.Pattern != "" && w.Dynamic {
+					t.Errorf("Split(%q): word %q is both a pattern and dynamic", line, w.Text)
+				}
+			}
+		}
+		if words > maxWords(line) {
+			t.Errorf("Split(%q) gave %d words", line, words)
+		}
+	})
+}
