@@ -20,9 +20,10 @@ const (
 )
 
 type token struct {
-	kind tokenKind
-	op   string // the operator, for tRedirect, tSep, tOpen and tClose
-	word Word
+	kind   tokenKind
+	op     string // the operator, for tRedirect, tSep, tOpen and tClose
+	word   Word
+	quoted bool // some part of the word was quoted or escaped
 }
 
 // The operators, longest first among those that share a start.
@@ -96,11 +97,14 @@ func (p *parser) skipBlanks() {
 	}
 }
 
-// readHeredocs skips the bodies of the here-documents waiting for this
-// line to end.
+// readHeredocs reads the bodies of the here-documents waiting for this
+// line to end. The shell expands a body whose delimiter is not quoted, so
+// the commands of its substitutions are taken; any other body is skipped.
 func (p *parser) readHeredocs() {
 	for _, h := range p.heredocs {
+		start, bodyEnd := p.pos, len(p.src)
 		for p.pos < len(p.src) {
+			lineStart := p.pos
 			end := strings.IndexByte(p.src[p.pos:], '\n')
 			var line string
 			if end < 0 {
@@ -113,11 +117,35 @@ func (p *parser) readHeredocs() {
 				line = strings.TrimLeft(line, "\t")
 			}
 			if line == h.delim {
+				bodyEnd = lineStart
 				break
 			}
 		}
+		if !h.quoted && !*p.stop {
+			p.heredocBody(p.src[start:bodyEnd])
+		}
 	}
 	p.heredocs = p.heredocs[:0]
+}
+
+// heredocBody takes the commands the shell runs when it expands body, the
+// body of a here-document: those of its $( ) and backticks, and of the
+// substitutions inside its ${ } and $(( )). A \ escapes what follows it.
+func (p *parser) heredocBody(body string) {
+	q := &parser{src: body, depth: p.depth, yield: p.yield, stop: p.stop, budget: p.budget, dirs: p.dirs}
+	var b builder
+	for q.pos < len(q.src) && !*q.stop {
+		switch q.src[q.pos] {
+		case '\\':
+			q.pos = min(q.pos+2, len(q.src))
+		case '$':
+			q.dollar(&b, true)
+		case '`':
+			q.backticks(&b)
+		default:
+			q.pos++
+		}
+	}
 }
 
 // isMeta reports whether c ends an unquoted word.
@@ -282,7 +310,7 @@ func (p *parser) wordToken(b *builder, start int) token {
 		p.pos++
 		return p.next()
 	}
-	return token{kind: tWord, word: w}
+	return token{kind: tWord, word: w, quoted: b.quoted}
 }
 
 // isBraceName reports whether s is {name}, which bash takes before a
@@ -363,7 +391,7 @@ func (p *parser) dollar(b *builder, inQuotes bool) {
 		p.doubleQuoted(b)
 	case c == '(' && p.pos+1 < len(p.src) && p.src[p.pos+1] == '(':
 		p.pos += 2
-		p.skipParens(2)
+		p.skipExpansion('(', ')', 2)
 		b.expansion(p.src[from:p.pos])
 	case c == '(':
 		p.pos++
@@ -371,16 +399,7 @@ func (p *parser) dollar(b *builder, inQuotes bool) {
 		b.expansion(p.src[from:p.pos])
 	case c == '{':
 		p.pos++
-		depth := 1
-		for p.pos < len(p.src) && depth > 0 {
-			switch p.src[p.pos] {
-			case '{':
-				depth++
-			case '}':
-				depth--
-			}
-			p.pos++
-		}
+		p.skipExpansion('{', '}', 1)
 		b.expansion(p.src[from:p.pos])
 	case c == '_' || isAlnum(c) && (c < '0' || c > '9'):
 		for p.pos < len(p.src) && (p.src[p.pos] == '_' || isAlnum(p.src[p.pos])) {
@@ -477,6 +496,32 @@ func (p *parser) skipParens(depth int) {
 		case '(':
 			depth++
 		case ')':
+			depth--
+		}
+		p.pos++
+	}
+}
+
+// skipExpansion moves past the close that brings depth open brackets to
+// none, in a ${ } or a $(( )), and takes the commands of the $( ) and
+// backticks inside, which the shell runs. A \ escapes what follows it.
+func (p *parser) skipExpansion(open, close byte, depth int) {
+	for p.pos < len(p.src) && depth > 0 {
+		switch c := p.src[p.pos]; {
+		case c == '\\':
+			p.pos = min(p.pos+2, len(p.src))
+			continue
+		case c == '$' && strings.HasPrefix(p.src[p.pos+1:], "(") && !strings.HasPrefix(p.src[p.pos+1:], "(("):
+			p.pos += 2
+			p.substitution()
+			continue
+		case c == '`':
+			var b builder
+			p.backticks(&b)
+			continue
+		case c == open:
+			depth++
+		case c == close:
 			depth--
 		}
 		p.pos++

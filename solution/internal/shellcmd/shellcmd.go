@@ -102,8 +102,9 @@ type parser struct {
 }
 
 type heredoc struct {
-	delim string
-	strip bool // <<-: leading tabs are removed
+	delim  string
+	strip  bool // <<-: leading tabs are removed
+	quoted bool // the delimiter was quoted, so the body is taken as it is
 }
 
 // list reads commands up to the end of the input or, when sub is set, up
@@ -149,7 +150,7 @@ func (p *parser) simple() (args []Word, redirects []Redirect, end token) {
 			if target.kind != tWord && target.kind != tNumber {
 				return args, redirects, target // the redirection has no target
 			}
-			if r, ok := p.redirect(t.op, target.word); ok {
+			if r, ok := p.redirect(t.op, target.word, target.quoted); ok {
 				redirects = append(redirects, r)
 			}
 		case tNumber:
@@ -161,11 +162,12 @@ func (p *parser) simple() (args []Word, redirects []Redirect, end token) {
 }
 
 // redirect returns the redirection op makes to target, if it is to a file.
-// A here-document's delimiter is noted, so its body is skipped.
-func (p *parser) redirect(op string, target Word) (Redirect, bool) {
+// A here-document's delimiter is noted, so its body is read; quoted tells
+// whether some of the delimiter was quoted.
+func (p *parser) redirect(op string, target Word, quoted bool) (Redirect, bool) {
 	switch op {
 	case "<<", "<<-":
-		p.heredocs = append(p.heredocs, heredoc{delim: target.Text, strip: op == "<<-"})
+		p.heredocs = append(p.heredocs, heredoc{delim: target.Text, strip: op == "<<-", quoted: quoted})
 		return Redirect{}, false
 	case "<<<", "<&":
 		return Redirect{}, false
