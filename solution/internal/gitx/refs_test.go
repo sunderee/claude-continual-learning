@@ -3,6 +3,7 @@ package gitx_test
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,6 +87,46 @@ func TestIsAncestor(t *testing.T) {
 		if got, err := gitx.IsAncestor(t.Context(), dir, env, tc[0], tc[1]); err == nil || got {
 			t.Errorf("IsAncestor(%q, %q) = %v, %v; want an error", tc[0], tc[1], got, err)
 		}
+	}
+}
+
+func TestRefs(t *testing.T) {
+	dir, env, first, second := repo(t)
+	gittest.Run(t, dir, env, "branch", "feat/x", first)
+	asked := []string{
+		"refs/heads/main", "refs/heads/side", "refs/heads/gone", "refs/remotes/origin/main",
+		// Asking for a folder of refs gives the refs in it.
+		"refs/heads/feat",
+		// Text git could read as more than a name, or as an option, gives
+		// nothing and runs nothing.
+		"refs/heads/main^", "refs/heads/main..side", "refs/heads/*", "refs/heads/$(touch pwned)", "--format=x", "main",
+	}
+	for _, tc := range []struct {
+		merged string
+		want   map[string]string
+	}{
+		{"", map[string]string{"refs/heads/main": second, "refs/heads/side": first, "refs/heads/feat/x": first}},
+		{second, map[string]string{"refs/heads/main": second, "refs/heads/side": first, "refs/heads/feat/x": first}},
+		{first, map[string]string{"refs/heads/side": first, "refs/heads/feat/x": first}},
+	} {
+		got, err := gitx.Refs(t.Context(), dir, env, tc.merged, asked)
+		if err != nil || !maps.Equal(got, tc.want) {
+			t.Errorf("Refs(merged %.7s) = %v, %v; want %v", tc.merged, got, err, tc.want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pwned")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a ref ran a command: %v", err)
+	}
+	if got, err := gitx.Refs(t.Context(), dir, env, "", []string{"main", "--all"}); err != nil || len(got) != 0 {
+		t.Errorf("Refs of nothing valid = %v, %v; want nothing", got, err)
+	}
+	for _, merged := range []string{"main", "--all", strings.Repeat("ab", 20) + " x"} {
+		if _, err := gitx.Refs(t.Context(), dir, env, merged, asked); err == nil {
+			t.Errorf("Refs(merged %q) gave no error", merged)
+		}
+	}
+	if _, err := gitx.Refs(t.Context(), t.TempDir(), env, "", asked); err == nil {
+		t.Error("Refs outside a repository gave no error")
 	}
 }
 

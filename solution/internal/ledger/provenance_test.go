@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/sunderee/claude-continual-learning/solution/internal/gitx"
 	"github.com/sunderee/claude-continual-learning/solution/internal/gitx/gittest"
 	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
+	"github.com/sunderee/claude-continual-learning/solution/internal/scrub"
 )
 
 // noon is the time the tests' clock reads: midday of today.
@@ -338,5 +341,67 @@ func TestEndNeedsAReason(t *testing.T) {
 		if ledgerIn(t, dir) != base {
 			t.Errorf("End with the reason %q changed the file", reason)
 		}
+	}
+}
+
+// TestEndAll: EndAll ends several learnings in one change, each with its
+// reason and dated by the store, and skips those no longer active, as
+// another session may have ended them.
+func TestEndAll(t *testing.T) {
+	dir := newProject(t, everyForm(t))
+	s := newStore(dir)
+	ledger.SetClock(s, clockAt(noon))
+	done, err := s.EndAll(t.Context(), []ledger.Ending{
+		{ID: "L-t6w3j8", Reason: "its end date 2026-12-01 came"},
+		{ID: "L-b3x8tt", Reason: "ended already"},
+		{ID: "L-zzzzzz", Reason: "not in the file"},
+		{ID: "L-k7q2m9", Reason: "branch `redesign` is merged"},
+	})
+	if err != nil || !slices.Equal(done, []string{"L-t6w3j8", "L-k7q2m9"}) {
+		t.Fatalf("EndAll gave %v, %v", done, err)
+	}
+	for id, reason := range map[string]string{"L-t6w3j8": "its end date 2026-12-01 came", "L-k7q2m9": "branch `redesign` is merged"} {
+		if got, want := entryIn(t, dir, id).Ended, (ledger.Ended{On: today, Reason: reason}); got != want {
+			t.Errorf("%s ended %+v, want %+v", id, got, want)
+		}
+	}
+	if got := entryIn(t, dir, "L-b3x8tt").Ended.Reason; got == "ended already" {
+		t.Error("an ended learning was ended again")
+	}
+
+	// With nothing to end, the file is not written.
+	before := ledgerIn(t, dir)
+	info, err := os.Stat(filepath.Join(dir, ledger.File))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done, err := s.EndAll(t.Context(), []ledger.Ending{{ID: "L-t6w3j8", Reason: "again"}}); err != nil || len(done) != 0 {
+		t.Errorf("EndAll of an ended learning gave %v, %v", done, err)
+	}
+	after, err := os.Stat(filepath.Join(dir, ledger.File))
+	if err != nil || ledgerIn(t, dir) != before || !after.ModTime().Equal(info.ModTime()) {
+		t.Errorf("EndAll with nothing to end wrote the file (%v)", err)
+	}
+}
+
+// TestEndAllRefuses: a reason End would refuse refuses the whole change,
+// and the file is left as it is.
+func TestEndAllRefuses(t *testing.T) {
+	for _, reason := range []string{"", "  ", "ana@example.com said so", strings.Repeat("r", ledger.MaxText+1), "a\nb"} {
+		base := everyForm(t)
+		dir := newProject(t, base)
+		_, err := newStore(dir).EndAll(t.Context(), []ledger.Ending{{ID: "L-k7q2m9", Reason: "fine"}, {ID: "L-t6w3j8", Reason: reason}})
+		if fe, ok := errors.AsType[*ledger.FieldError](err); !ok || fe.Field != "ended" {
+			t.Errorf("the reason %q: %v, want an error for the field ended", reason, err)
+		}
+		if ledgerIn(t, dir) != base {
+			t.Errorf("the reason %q changed the file", reason)
+		}
+	}
+	base := everyForm(t)
+	dir := newProject(t, base)
+	_, err := newStore(dir).EndAll(t.Context(), []ledger.Ending{{ID: "L-k7q2m9", Reason: "signed off with token ghp_" + strings.Repeat("aB3dE5", 6)}})
+	if _, ok := errors.AsType[*scrub.SecretError](err); !ok || ledgerIn(t, dir) != base {
+		t.Errorf("a secret in a reason: %v", err)
 	}
 }

@@ -2,7 +2,10 @@ package until_test
 
 import (
 	"errors"
+	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -246,6 +249,72 @@ func TestOthers(t *testing.T) {
 	for _, u := range []ledger.Until{{}, {Kind: ledger.UntilConfirmed, Arg: "once the client signs off"}} {
 		if r := check(t, p.checker(nil), u); r.Answer != until.NotMet || r.Ask {
 			t.Errorf("%q: %+v, want not met", u, r)
+		}
+	}
+}
+
+// TestCheckAllAgreesWithCheck: asking git for every branch at once gives
+// the answers asking for each alone gives, for every kind of branch.
+func TestCheckAllAgreesWithCheck(t *testing.T) {
+	p := newProject(t)
+	p.git("switch", "-q", "-c", "squashed")
+	p.write("s.txt", "s\n")
+	p.git("add", "-A")
+	p.git("commit", "-q", "-m", "squashed")
+	p.git("switch", "-q", "main")
+	tips := map[string]string{}
+	p.checker(tips).Check(t.Context(), entry("L-sq0001", branch("squashed")))
+	p.git("merge", "-q", "--no-ff", "-m", "merge", "redesign")
+	p.git("merge", "-q", "--squash", "squashed")
+	p.git("commit", "-q", "-m", "squash")
+	p.git("branch", "-q", "-D", "squashed")
+	p.git("branch", "-q", "feat/x", "redesign")
+	p.git("update-ref", "refs/remotes/origin/remote-only", "refs/heads/redesign")
+	p.git("switch", "-q", "-c", "ahead")
+	p.git("commit", "-q", "--allow-empty", "-m", "ahead")
+	p.git("switch", "-q", "main")
+
+	var es []ledger.Entry
+	for i, name := range []string{"redesign", "fresh", "squashed", "never-seen", "feat", "feat/x", "remote-only", "ahead", "main", "-D", "main^", "a b", "$(touch pwned)"} {
+		es = append(es, entry(fmt.Sprintf("L-%06d", i), branch(name)))
+	}
+	es = append(es, entry("L-sq0001", branch("squashed")))
+	allTips := maps.Clone(tips)
+	all := p.checker(allTips).CheckAll(t.Context(), es)
+	for i, e := range es {
+		oneTips := maps.Clone(tips)
+		one := p.checker(oneTips).Check(t.Context(), e)
+		if all[i] != one {
+			t.Errorf("branch %q: CheckAll gave %+v, Check %+v", e.Until.Arg, all[i], one)
+		}
+		if allTips[e.ID] != oneTips[e.ID] {
+			t.Errorf("branch %q: CheckAll kept the tip %q, Check %q", e.Until.Arg, allTips[e.ID], oneTips[e.ID])
+		}
+	}
+	if all[0].Answer != until.Met || all[7].Answer != until.NotMet || all[8].Answer != until.NotMet || all[13].Answer != until.Unknown || !all[13].Ask {
+		t.Errorf("CheckAll gave %+v", all)
+	}
+}
+
+// TestCheckAllManyBranches: 300 merged branches all end in one check,
+// since git is asked for them at once, not one by one.
+func TestCheckAllManyBranches(t *testing.T) {
+	p := newProject(t)
+	p.git("merge", "-q", "--no-ff", "-m", "merge", "redesign")
+	var b strings.Builder
+	var es []ledger.Entry
+	for i := range 300 {
+		fmt.Fprintf(&b, "create refs/heads/feature-%03d refs/heads/redesign\n", i)
+		es = append(es, entry(fmt.Sprintf("L-%06d", i), branch(fmt.Sprintf("feature-%03d", i))))
+	}
+	cmd := exec.CommandContext(t.Context(), "git", "update-ref", "--stdin")
+	cmd.Dir, cmd.Env, cmd.Stdin = p.dir, p.env, strings.NewReader(b.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for i, r := range p.checker(nil).CheckAll(t.Context(), es) {
+		if r.Answer != until.Met {
+			t.Errorf("%s: %+v", es[i].Until.Arg, r)
 		}
 	}
 }
