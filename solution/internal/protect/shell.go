@@ -509,10 +509,20 @@ func (c *Checker) folders(cwd string, dirs []shellcmd.Word) []string {
 	if len(dirs) == 0 {
 		return []string{cwd}
 	}
+	// The key holds how each folder was written, not only its text: '~/x'
+	// and ~/x, or '$x' and $x, lead to different folders.
 	var b strings.Builder
 	b.WriteString(cwd)
 	for _, d := range dirs {
 		b.WriteByte(0)
+		switch {
+		case d.Dynamic:
+			b.WriteByte('d')
+		case d.Home:
+			b.WriteByte('h')
+		default:
+			b.WriteByte('w')
+		}
 		b.WriteString(d.Text)
 	}
 	key := b.String()
