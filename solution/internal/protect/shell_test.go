@@ -155,6 +155,10 @@ func TestShell(t *testing.T) {
 		{"sudo cd sub; rm LEARNINGS.md", ".", ledger},
 		{"env -C .. rm LEARNINGS.md", "sub", ledger},
 		{"cd .. && cd {base} && rm LEARNINGS.md", ".", ledger},
+		// A folder named as written and one the shell finds share their text.
+		{"(cd '~/{base}' && touch x); cd ~/{base} && rm LEARNINGS.md", "sub", ledger},
+		{"(cd .. && cd '$x' && touch x); cd .. && cd $x && rm ../LEARNINGS.md", "sub", ledger},
+		{"(cd .. && cd 'popd' && touch x); cd .. && popd && rm ../LEARNINGS.md", "sub", ledger},
 
 		// Wrappers, nesting and quoting.
 		{"sudo tee LEARNINGS.md", ".", ledger},
