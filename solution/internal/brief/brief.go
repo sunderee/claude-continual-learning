@@ -137,6 +137,27 @@ func count(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
+// Delivery returns header and a line for each of es, as describe gives
+// it, for a hook's context, and how many of es it lists. It holds at most
+// MaxRunes characters; when not all of es fit, its last line counts those
+// left out.
+func Delivery(header string, es []ledger.Entry) (string, int) {
+	var b strings.Builder
+	b.WriteString(line(header))
+	used := utf8.RuneCountInString(b.String())
+	for i, e := range es {
+		l := "\n" + describe(e)
+		n := utf8.RuneCountInString(l)
+		if used+n+100 > MaxRunes {
+			fmt.Fprintf(&b, "\n%s not listed here; recall finds them.", count(len(es)-i, "more learning"))
+			return b.String(), i
+		}
+		used += n
+		b.WriteString(l)
+	}
+	return b.String(), len(es)
+}
+
 // describe returns the line of the brief for e: its id, kind, who said
 // it and when, the statement, why and the condition that ends it.
 func describe(e ledger.Entry) string {

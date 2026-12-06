@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/brief"
@@ -30,18 +31,57 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 		return h
 	}
 	folder := state.NewFolder(project, environ, log)
-	h.SessionStart = func(ctx context.Context, _ *hook.SessionStart) (hook.Answer, error) {
+	c := &capturer{folder: folder, log: log}
+	d := &deliverer{project: project, environ: environ, folder: folder, log: log}
+	h.SessionStart = func(ctx context.Context, e *hook.SessionStart) (hook.Answer, error) {
+		// Compaction and /clear take the scoped learnings given so far out
+		// of Claude's context, so they may come again.
+		if e.Source == "compact" || e.Source == "clear" {
+			if err := d.forget(ctx, e.SessionID); err != nil {
+				log.Error("the learnings given in the session could not be forgotten", "err", err)
+			}
+		}
 		return hook.AddContext(sessionBrief(ctx, project, environ)), nil
 	}
-	c := &capturer{folder: folder, log: log}
-	h.UserPromptSubmit = c.prompt
-	h.PostToolUse = c.toolUsed
+	h.PreToolUse = func(ctx context.Context, e *hook.PreToolUse) (hook.Answer, error) {
+		if a, err := preToolUse(protect.New(project, environ), e); err != nil || a != (hook.Answer{}) {
+			return a, err
+		}
+		reason, err := d.command(ctx, e)
+		if err != nil || reason == "" {
+			return hook.Answer{}, err
+		}
+		return hook.Deny(reason), nil
+	}
+	h.UserPromptSubmit = func(ctx context.Context, e *hook.UserPromptSubmit) (hook.Answer, error) {
+		learnings, err := d.task(ctx, e)
+		nudge, cueErr := c.prompt(ctx, e)
+		return addContext(log, errors.Join(err, cueErr), learnings, nudge)
+	}
+	h.PostToolUse = func(ctx context.Context, e *hook.PostToolUse) (hook.Answer, error) {
+		learnings, err := d.file(ctx, e)
+		return addContext(log, errors.Join(err, c.toolUsed(ctx, e)), learnings)
+	}
 	h.Stop = c.stop
 	h.SessionEnd = func(context.Context, *hook.SessionEnd) error {
 		_, err := folder.PruneSessions(time.Now())
 		return err
 	}
 	return h
+}
+
+// addContext answers with texts, those that are not "", as one context. An
+// error drops the answer only when there is no text: then the record of
+// it goes to the log, and Claude gets what could be given.
+func addContext(log *slog.Logger, err error, texts ...string) (hook.Answer, error) {
+	texts = slices.DeleteFunc(texts, func(t string) bool { return t == "" })
+	if len(texts) == 0 {
+		return hook.Answer{}, err
+	}
+	if err != nil {
+		log.Error("part of a hook's answer could not be given", "err", err)
+	}
+	return hook.AddContext(strings.Join(texts, "\n\n")), nil
 }
 
 // preToolUse lets a call of one of the plugin's own tools run without a
@@ -91,26 +131,25 @@ type capturer struct {
 	log    *slog.Logger
 }
 
-// prompt handles UserPromptSubmit. A prompt without cues clears a flag an
+// prompt handles UserPromptSubmit: it returns the nudge for a prompt with
+// cues, and "" for one without. A prompt without cues clears a flag an
 // earlier prompt set, and creates nothing when there is none.
-func (c *capturer) prompt(ctx context.Context, e *hook.UserPromptSubmit) (hook.Answer, error) {
+func (c *capturer) prompt(ctx context.Context, e *hook.UserPromptSubmit) (string, error) {
 	if !capture.HasCue(e.Prompt) {
-		return hook.Answer{}, c.clear(ctx, e.SessionID)
+		return "", c.clear(ctx, e.SessionID)
 	}
-	if err := c.folder.UpdateSession(ctx, e.SessionID, func(s *state.Session) { s.Cue = true }); err != nil {
-		// The nudge is worth more than the backstop the flag would give.
-		c.log.Error("the session's cue flag could not be set", "err", err)
-	}
-	return hook.AddContext(capture.Nudge), nil
+	// The nudge is worth more than the backstop the flag would give, so it
+	// is given even when the flag cannot be set.
+	return capture.Nudge, c.folder.UpdateSession(ctx, e.SessionID, func(s *state.Session) { s.Cue = true })
 }
 
 // toolUsed handles PostToolUse: a call of remember that recorded a
 // learning clears the flag.
-func (c *capturer) toolUsed(ctx context.Context, e *hook.PostToolUse) (hook.Answer, error) {
+func (c *capturer) toolUsed(ctx context.Context, e *hook.PostToolUse) error {
 	if e.ToolName != tools.FullName("remember") || !recorded(e.ToolResponse) {
-		return hook.Answer{}, nil
+		return nil
 	}
-	return hook.Answer{}, c.clear(ctx, e.SessionID)
+	return c.clear(ctx, e.SessionID)
 }
 
 // stop handles Stop: with the flag set, it asks once and clears the flag.
