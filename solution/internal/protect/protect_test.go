@@ -112,11 +112,11 @@ func check(tb testing.TB, c *protect.Checker, tool string, in jsontext.Value, cw
 // {real} with its path with links resolved.
 func expand(tb testing.TB, s, project string) string {
 	tb.Helper()
-	real, err := filepath.EvalSymlinks(project)
+	resolved, err := filepath.EvalSymlinks(project)
 	if err != nil {
 		tb.Fatal(err)
 	}
-	return strings.NewReplacer("{p}", project, "{base}", filepath.Base(project), "{real}", real).Replace(s)
+	return strings.NewReplacer("{p}", project, "{base}", filepath.Base(project), "{real}", resolved).Replace(s)
 }
 
 // TestFileTools: Edit, Write, NotebookEdit and MultiEdit are refused on the
@@ -435,9 +435,9 @@ func TestSecretCheckCannotRun(t *testing.T) {
 	}
 }
 
-// TestLargeInput: the largest event the hook reads is checked inside the
-// hook's budget.
-func TestLargeInput(t *testing.T) {
+// TestLargeInputBudget: the largest event the hook reads, and lines built
+// to make the check slow, are checked inside the hook's budget.
+func TestLargeInputBudget(t *testing.T) {
 	project := newProject(t)
 	c := protect.New(project, nil)
 	text := strings.Repeat("Use pnpm, never npm. ", 3<<20/21)
@@ -450,14 +450,48 @@ func TestLargeInput(t *testing.T) {
 		{"Bash", map[string]any{"command": strings.Repeat("cd sub; cd ..; ", 3<<20/15) + "rm LEARNINGS.md"}},
 		{"Bash", map[string]any{"command": "rm " + strings.Repeat("*", 3<<20) + ".md"}},
 		{"Bash", map[string]any{"command": "rm " + strings.Repeat("../", 1<<20) + "LEARNINGS.md"}},
+		{"Bash", map[string]any{"command": "cat " + strings.Repeat("x ", 3<<20/2)}},
+		{"Bash", map[string]any{"command": strings.Repeat("cd sub;", 3<<20/7) + "rm LEARNINGS.md"}},
+		{"Bash", map[string]any{"command": strings.Repeat("cd sub; rm x;", 3<<20/13)}},
+		{"Bash", map[string]any{"command": strings.Repeat("cd -; cd sub; rm x;", 3<<20/19)}},
+		{"Bash", map[string]any{"command": strings.Repeat("(cd sub; rm x); ", 3<<20/16)}},
+		{"Bash", map[string]any{"command": "rm " + strings.Repeat("x", 3<<20)}},
+		{"Bash", map[string]any{"command": "cat <<EOF > notes.md\n" + strings.Repeat("Use pnpm, never npm.\n", 3<<20/21) + "EOF"}},
 	} {
+		in := input(t, tt.input)
 		start := time.Now()
-		_, err := c.Check(tt.tool, input(t, tt.input), project)
-		if took := time.Since(start); took > 500*time.Millisecond {
-			t.Errorf("%s of %d bytes took %v", tt.tool, len(input(t, tt.input)), took)
+		_, err := c.Check(tt.tool, in, project)
+		took := time.Since(start)
+		t.Logf("%s of %d bytes: %v", tt.tool, len(in), took)
+		if took > budget {
+			t.Errorf("%s of %d bytes took %v", tt.tool, len(in), took)
 		}
 		if err != nil {
 			t.Errorf("%s: %v", tt.tool, err)
+		}
+	}
+}
+
+// TestTooLong: a command line longer than the check reads is refused, at
+// each of the check's limits, and one just inside them is read.
+func TestTooLong(t *testing.T) {
+	project := newProject(t)
+	c := protect.New(project, nil)
+	for _, tt := range []struct {
+		command string
+		refused bool
+	}{
+		{strings.Repeat("true; ", 10_000), false},
+		{strings.Repeat("true; ", 10_001), true},
+		{"rm" + strings.Repeat(" x", 10_000), false},
+		{"rm" + strings.Repeat(" x", 10_001), true},
+		{strings.Repeat("cd sub; ", 64) + "rm x", false},
+		{strings.Repeat("cd sub; ", 65) + "rm x", true},
+		{strings.Repeat("cd sub; ", 65) + "cat x", false},
+	} {
+		reason := check(t, c, "Bash", input(t, bash(t, tt.command)), project)
+		if got := strings.Contains(reason, "too long"); got != tt.refused || (!got && reason != "") {
+			t.Errorf("%.40q...: got %q, want refused as too long: %v", tt.command, reason, tt.refused)
 		}
 	}
 }

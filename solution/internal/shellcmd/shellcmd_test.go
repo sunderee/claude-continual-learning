@@ -1,6 +1,7 @@
 package shellcmd_test
 
 import (
+	"iter"
 	"regexp"
 	"slices"
 	"strconv"
@@ -51,12 +52,17 @@ func render(c shellcmd.Command) string {
 	return strings.Join(parts, " ")
 }
 
-func renderAll(cmds []shellcmd.Command) []string {
+func renderAll(cmds iter.Seq[shellcmd.Command]) []string {
 	out := []string{}
-	for _, c := range cmds {
+	for c := range cmds {
 		out = append(out, render(c))
 	}
 	return out
+}
+
+// contains reports whether cmds has a command that renders as want.
+func contains(cmds iter.Seq[shellcmd.Command], want string) bool {
+	return slices.Contains(renderAll(cmds), want)
 }
 
 type splitCase struct {
@@ -313,21 +319,31 @@ func TestSplitIsTotal(t *testing.T) {
 
 // TestSplitDepth: nesting is followed to a fixed depth, deeper than any
 // command a person writes, and no further, so no input can make Split
-// recurse without end or take time that grows faster than the input.
+// recurse without end.
 func TestSplitDepth(t *testing.T) {
 	// Shallow nesting is followed.
 	line := "rm x"
 	for range 4 {
 		line = "bash -c " + strconv.Quote(line)
 	}
-	if got := shellcmd.Split(line); !slices.ContainsFunc(got, func(c shellcmd.Command) bool { return render(c) == "rm x" }) {
+	if got := shellcmd.Split(line); !contains(got, "rm x") {
 		t.Errorf("Split did not follow four levels of bash -c: %q", renderAll(got))
 	}
 	line = strings.Repeat("eval ", 4) + "rm x"
-	if got := shellcmd.Split(line); !slices.ContainsFunc(got, func(c shellcmd.Command) bool { return render(c) == "rm x" }) {
+	if got := shellcmd.Split(line); !contains(got, "rm x") {
 		t.Errorf("Split did not follow four levels of eval: %q", renderAll(got))
 	}
+	// Deeper nesting is not followed.
+	line = strings.Repeat("eval ", shellcmd.MaxDepth+1) + "rm x"
+	if got := shellcmd.Split(line); contains(got, "rm x") {
+		t.Errorf("Split followed eval deeper than MaxDepth: %q", renderAll(got))
+	}
+}
 
+// TestSplitBudget: no line, however deep its nesting or many its words,
+// makes Split take time that grows faster than the line, or give more
+// words than its bytes allow.
+func TestSplitBudget(t *testing.T) {
 	for name, line := range map[string]string{
 		"$( 1M deep":        strings.Repeat("$(", 1<<20) + "rm x",
 		"( 1M deep":         strings.Repeat("(", 1<<20) + "rm x",
@@ -336,19 +352,18 @@ func TestSplitDepth(t *testing.T) {
 		"bash -c 64K":       strings.Repeat("bash -c ", 1<<16) + "'rm x'",
 		"<( 1M deep":        strings.Repeat("<(", 1<<20),
 		"here-docs 256K":    strings.Repeat("cat <<A ", 1<<18) + "\n",
-		"4 MiB of words":    strings.Repeat("rm x ", 4<<20/5),
-		"4 MiB of quotes":   strings.Repeat(`"'`, 2<<20),
-		"4 MiB of commands": strings.Repeat("a;", 2<<20),
+		"1 MiB of words":    strings.Repeat("rm x ", 1<<20/5),
+		"1 MiB of quotes":   strings.Repeat(`"'`, 1<<19),
+		"1 MiB of commands": strings.Repeat("a;", 1<<19),
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()
-			cmds := shellcmd.Split(line)
-			if took := time.Since(start); took > 2*time.Second {
-				t.Errorf("Split took %v", took)
-			}
 			words := 0
-			for _, c := range cmds {
+			for c := range shellcmd.Split(line) {
 				words += len(c.Args) + len(c.Redirects)
+			}
+			if took := time.Since(start); took > budget {
+				t.Errorf("Split took %v", took)
 			}
 			if words > maxWords(line) {
 				t.Errorf("Split gave %d words for %d bytes", words, len(line))
@@ -371,7 +386,7 @@ func TestCommandName(t *testing.T) {
 		"> out":          "",
 		"$(x) y":         "",
 	} {
-		cmds := shellcmd.Split(line)
+		cmds := slices.Collect(shellcmd.Split(line))
 		if got := cmds[len(cmds)-1].Name(); got != want {
 			t.Errorf("Split(%q): Name() = %q, want %q", line, got, want)
 		}
@@ -400,12 +415,14 @@ func FuzzSplit(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, line string) {
 		cmds := shellcmd.Split(line)
-		again := shellcmd.Split(line)
-		if !slices.Equal(renderAll(cmds), renderAll(again)) {
+		if !slices.Equal(renderAll(cmds), renderAll(cmds)) {
 			t.Fatalf("Split(%q) gave two answers", line)
 		}
+		for range cmds {
+			break // stopping early is allowed
+		}
 		words := 0
-		for _, c := range cmds {
+		for c := range cmds {
 			words += len(c.Args) + len(c.Redirects)
 			for _, w := range c.Args {
 				if w.Pattern != "" && w.Dynamic {

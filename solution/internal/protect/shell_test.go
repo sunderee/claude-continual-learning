@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -388,8 +387,10 @@ func TestShellAgainstBash(t *testing.T) {
 		}
 	}
 
-	// The commands run in parallel, each in its own copy of the project.
-	limit := make(chan struct{}, runtime.GOMAXPROCS(0))
+	// The commands run two at a time, each in its own copy of the project:
+	// more would slow the other packages' tests, some of which time the
+	// program.
+	limit := make(chan struct{}, 2)
 	results := make(chan string, len(jobs))
 	for _, j := range jobs {
 		limit <- struct{}{}
@@ -417,6 +418,7 @@ func TestShellAgainstBash(t *testing.T) {
 // changed nothing protected, "changed" when it did and was refused, and
 // what went wrong otherwise.
 func runAgainstBash(t *testing.T, bashPath, template string) string {
+	t.Helper()
 	home := t.TempDir()
 	project := filepath.Join(home, "project")
 	if err := copyProject(project); err != nil {
@@ -438,7 +440,7 @@ func runAgainstBash(t *testing.T, bashPath, template string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bashPath, "--noprofile", "--norc", "-c", command) //nolint:gosec // G204: the commands are the test's own.
+	cmd := exec.CommandContext(ctx, bashPath, "--noprofile", "--norc", "-c", command)
 	cmd.Dir = project
 	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "LC_ALL=C"}
 	var out bytes.Buffer

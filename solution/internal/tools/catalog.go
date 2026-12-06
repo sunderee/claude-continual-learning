@@ -26,6 +26,12 @@ func IsOwn(name string) bool {
 	return ok && slices.ContainsFunc(catalog, func(t Tool) bool { return t.Name == short })
 }
 
+// FullName returns the name Claude Code gives the plugin's tool short, as
+// in mcp__plugin_continual-learning_learnings__remember.
+func FullName(short string) string {
+	return prefix + short
+}
+
 // Catalog returns the plugin's tools in the order Claude sees them.
 func Catalog() []Tool {
 	return slices.Clone(catalog)

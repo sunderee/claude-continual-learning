@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json/v2"
 	"errors"
 	"os"
@@ -202,7 +203,8 @@ func TestHookAllowsOwnTools(t *testing.T) {
 // CLAUDE.md is refused without the token in the answer, and reading the
 // ledger gets no answer.
 func TestHookProtectsFiles(t *testing.T) {
-	token := "ghp_" + strings.Repeat("aB3", 12)
+	// A token in GitHub's format, made when the test runs.
+	token := "ghp_" + (rand.Text() + rand.Text())[:36]
 	tests := []struct {
 		payload string
 		input   map[string]any
