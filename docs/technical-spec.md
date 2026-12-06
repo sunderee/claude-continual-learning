@@ -74,7 +74,7 @@ solution/
     scrub/       secret checks
     protect/     refusing changes to the ledger and the state folder,
                  and secrets in instruction files
-    scope/       path globs and task keywords
+    scope/       path globs, command patterns and task keywords
     shellcmd/    splitting a shell line into commands and words
     until/       end conditions
     stale/       missing paths and commands
@@ -82,6 +82,9 @@ solution/
     lesson/      failures and what then worked
     instr/       reading and auditing instruction files
     hook/        event decoding, dispatch, answers
+    brief/       the session-start brief
+    capture/     cues of a decision in a prompt, the nudge and the
+                 backstop
     tools/       the hand-written MCP server and its tools
     state/       the local state folder
     gitx/        calls to git
@@ -223,11 +226,15 @@ All hooks are command hooks that run the launcher with the argument `hook`, with
 | `SessionStart` | Evaluates end conditions and staleness. Injects the brief: what the ledger is, the names of the tools, the active project-wide learnings that are not in an instruction file, and notices (rules that ended, lines that look stale, parse errors). Runs again after compaction. |
 | `UserPromptSubmit` | Injects learnings scoped to a task the prompt mentions. Sets a per-session flag when the prompt has cues of a decision or correction, and adds a one-line nudge to record it. Stores no prompt text. |
 | `PreToolUse` | Guards: stop once with the reminder, or block. Refuses direct edits to the ledger and state folder, and shell commands that run the person-only CLI commands. Allows our own tools without a prompt. Refuses an edit to an instruction file whose new content contains a secret. "Protected files" says how. |
-| `PostToolUse` | After a read or edit under a scoped path, injects the learnings for that path once per session. After a shell command succeeds, notes it for lesson detection. |
+| `PostToolUse` | After a read or edit under a scoped path, injects the learnings for that path once per session. After a shell command succeeds, notes it for lesson detection. After a call of `remember` that recorded a learning, clears the session's cue flag. |
 | `PostToolUseFailure` | Records the failed command and a checked excerpt of the error for this session. |
 | `Stop` | If the prompt had decision cues and nothing was recorded, asks Claude once to record it or move on. If a failure was followed by a command that worked and no lesson exists, asks once the same way. Never asks when `stop_hook_active` is true. |
 | `InstructionsLoaded` | Notes which instruction files loaded, for the audit and for delivery counts. |
 | `SessionEnd` | Prunes old session files. Must finish within the 1.5 second budget. |
+
+The brief holds at most 9,000 characters, under the 10,000 a hook's context takes. Each learning is one line of at most 500 characters: its id, kind, who said it and when, the statement cut at 280 characters, why cut at 120, and its end condition. Line breaks in a learning or a notice become spaces, so no text can start a line of its own. When not every project-wide learning fits, the last line says how many were left out and that `recall` finds them. Lines of the ledger that cannot be read are notices with their line numbers, five at most, and the learnings they are in are left out.
+
+Cues are read sentence by sentence. A sentence ends at `.`, `!` or `?` when no letter follows, and at a line break. A sentence that ends in a question mark is a question and has no cue, and fenced code is skipped. A cue is a word or phrase matched whole, ignoring case: words of a decision (agreed, decided, stick with), a rule (always, never, don't, make sure, we use, from now on), a preference (prefer, instead), a condition (until) and a correction (actually, that's wrong, and a sentence that opens with "No,"). A call of `remember` counts as a capture when its result starts `Recorded L-`. The backstop clears the flag when it asks, so it asks once per prompt with cues.
 
 A hook never breaks a session. Any internal error, panic or timeout ends with exit code 0, no output, and a line in `errors.log`. The target for one hook call is under 50 ms.
 
@@ -244,6 +251,8 @@ The program reads at most 4 MiB of an event. It refuses an event that is longer,
 | `audit` | Return findings on the instruction files and the ledger: stale references, likely duplicates, files over budget |
 
 There is no tool that lifts a block.
+
+`remember` takes `applies_to` and `until` in the forms the ledger writes, and forgives missing backticks and the letter case of the first word. A refused call names the argument and writes nothing. A secret in any argument refuses the whole call, and the error never holds the secret. The result gives the new id and asks Claude to mention the learning in one line. `recall` matches the words of its query as plain text, ignoring case, against everything a learning holds, ended ones included. The learnings that hold the most words come first, at most 20, and the result says how many more match. A path finds the learnings whose globs match it. A command finds those whose patterns match one of its simple commands, as `internal/shellcmd` splits it: a pattern matches a command that starts with its words, and its first word is compared by its last part, so `/usr/bin/npm install` matches `npm install`.
 
 The server is marked `alwaysLoad` in the plugin's `.mcp.json`, so the five descriptions are in Claude's context from the start of each session and Claude calls a tool without looking it up. The session waits for the server at startup, for at most its 30-second connect timeout. The program starts in milliseconds; a first run that downloads or builds the program has to fit in that time, or that session runs without the tools (#66). The session-start brief still names the tools and says when to use them.
 
@@ -408,6 +417,7 @@ Rules for the end-to-end driver, learned from probes:
 - Sessions run the plugin's real launcher, with `CONTINUAL_LEARNING_BIN` naming the program the driver builds, so nothing is downloaded. A scenario may name a program that cannot run, to see the plugin inactive.
 - Before a scenario's own checks, every session is checked: the plugin's tool server connected (or did not, when the program cannot run), one of its hooks ran, and the session did not end in an error. A run also fails if the program wrote to `errors.log`.
 - A scenario built to fail runs with the suite and must fail every run, for the reason it checks, so the driver cannot pass vacuously.
+- Each scenario runs three times. An outcome the program decides, such as a refusal or a block, must pass all three. An outcome that rests on Claude's judgment, such as calling `remember` for a remark made in passing, must pass two of three. Agreed with the owner on 6 December 2026.
 
 The stream parser the driver uses has its own tests, on a recorded stream, and these run in CI.
 

@@ -155,6 +155,6 @@ Confirmed on 4 December 2026:
 - The license is the GNU AGPL, version 3 or any later version.
 - The downloaded program is cached in Claude Code's own data folder for the plugin, which Claude Code removes on uninstall, or in `.cache/` inside the plugin folder when Claude Code gives no data folder. Memory never goes there. Confirmed in #10.
 
-Still to confirm:
+Confirmed on 6 December 2026:
 
-1. On a guarded action, the first attempt is stopped with the reminder, and going ahead after that counts as the breach. The probe showed a reminder cannot reach Claude before a command runs in any other way.
+- On a guarded action, the first attempt is stopped with the reminder, and going ahead after that counts as the breach. The probe showed a reminder cannot reach Claude before a command runs in any other way.

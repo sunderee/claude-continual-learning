@@ -12,8 +12,8 @@ import (
 )
 
 // MaxRunes is the most characters a brief holds: under the 10,000 that
-// Claude Code puts in a hook's context before it moves the text to a file
-// and shows Claude a preview.
+// Claude Code takes in a hook's context, as docs/technical-spec.md's table
+// of platform facts records.
 const MaxRunes = 9000
 
 // MaxLine is the most characters a line of the brief holds, so that no
