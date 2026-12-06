@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -156,13 +157,21 @@ var untilForms = []struct{ before, after string }{
 	{"path ", " is gone"},
 }
 
-// parseUntil reads the until argument, as the ledger writes it. A branch,
-// a tag or a path written without backticks is taken as if it had them.
-// Nothing means no condition.
+// untilWords are the first words of the end conditions that are not a
+// condition in quotes.
+var untilWords = []string{"date", "branch", "tag", "path"}
+
+// parseUntil reads the until argument, as the ledger writes it. The
+// letter case of the first word is forgiven, and a branch, a tag or a path
+// written without backticks is taken as if it had them. Nothing means no
+// condition.
 func parseUntil(s string) (ledger.Until, error) {
 	s = oneLine(s)
 	if s == "" {
 		return ledger.Until{}, nil
+	}
+	if word, rest, _ := strings.Cut(s, " "); slices.ContainsFunc(untilWords, func(w string) bool { return strings.EqualFold(w, word) }) {
+		s = strings.TrimSpace(strings.ToLower(word) + " " + rest)
 	}
 	u, err := ledger.ParseUntil(s)
 	if err == nil || strings.ContainsAny(s, "`\"") {

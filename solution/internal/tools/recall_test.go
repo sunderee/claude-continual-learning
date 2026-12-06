@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
 )
 
 // recallLedger holds a learning of each scope and an ended one.
@@ -80,6 +82,28 @@ func TestRecall(t *testing.T) {
 	}
 }
 
+// TestRecallNamesProjectWideLearnings: a path or a command finds the
+// learnings scoped to it, and the result says how many more apply
+// everywhere, since those apply there too.
+func TestRecallNamesProjectWideLearnings(t *testing.T) {
+	p := newProject(t)
+	p.write(recallLedger)
+	for _, args := range []string{`{"path":"src/web/index.ts"}`, `{"path":"src/api/x.ts"}`, `{"command":"npm install"}`} {
+		text, isErr := p.call("recall", args)
+		if isErr {
+			t.Fatal(text)
+		}
+		if !strings.Contains(text, "2 active learnings apply everywhere") || !strings.Contains(text, "without a path or a command") {
+			t.Errorf("recall(%s) does not count the learnings that apply everywhere:\n%s", args, text)
+		}
+	}
+	for _, args := range []string{`{"query":"pnpm"}`, `{}`} {
+		if text, _ := p.call("recall", args); strings.Contains(text, "apply everywhere") {
+			t.Errorf("recall(%s) counts the learnings that apply everywhere, which it lists:\n%s", args, text)
+		}
+	}
+}
+
 // TestRecallGivesProvenance: each result carries the statement, who said
 // it and recorded it, when, why, its scope and condition, and whether it
 // is active or ended, and why it ended.
@@ -149,8 +173,22 @@ func TestRecallWithUnreadableLines(t *testing.T) {
 	if got := ids(text); fmt.Sprint(got) != "[L-d4t3f5]" {
 		t.Errorf("got %v", got)
 	}
-	if !strings.Contains(text, "line") || !strings.Contains(text, "cannot") {
+	if !strings.Contains(text, "1 line ") || !strings.Contains(text, "cannot") || strings.Contains(text, "1 lines") {
 		t.Errorf("the result does not mention the unreadable line:\n%s", text)
+	}
+}
+
+// TestRecallWithALedgerTooLarge: a ledger refused as a whole is named as
+// such, not as one line.
+func TestRecallWithALedgerTooLarge(t *testing.T) {
+	p := newProject(t)
+	p.write(recallLedger + strings.Repeat("x", ledger.MaxSize))
+	text, isErr := p.call("recall", `{"query":"date-fns"}`)
+	if isErr {
+		t.Fatal(text)
+	}
+	if !strings.Contains(text, "No learning") || !strings.Contains(text, "larger than") || !strings.Contains(text, "no learning was searched") {
+		t.Errorf("the result does not say the whole ledger was refused:\n%s", text)
 	}
 }
 

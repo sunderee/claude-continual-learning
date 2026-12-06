@@ -2,6 +2,7 @@ package tools
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,8 +43,11 @@ func ForProject(project string, environ []string) []Tool {
 
 // store returns the store of the project's ledger.
 func (l *learnings) store() (*ledger.Store, error) {
-	if l.project == "" || !filepath.IsAbs(l.project) {
+	switch {
+	case l.project == "":
 		return nil, errNoProject
+	case !filepath.IsAbs(l.project):
+		return nil, fmt.Errorf("the plugin's tool server was given the project folder %q, which is not an absolute path, so it uses no LEARNINGS.md", l.project)
 	}
 	return ledger.NewStore(l.project, l.environ), nil
 }

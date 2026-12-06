@@ -26,6 +26,16 @@ func TestHasCue(t *testing.T) {
 		{"Fix the bug, but don't change the API.", true},
 		{"Fix the bug, don't change the API.", true},
 		{"Fix it; do not touch the API.", true},
+		// Rules dictated as a list.
+		{"- Don't push to main", true},
+		{"Rules:\n* do not use npm\n+ don't touch src/gen", true},
+		{"1. Don't push to main.", true},
+		// A cue in single quotes.
+		{"He said 'always use pnpm'.", true},
+		{"Ana’s rule: ‘never deploy on Fridays’.", true},
+		// A dash after No, as after a comma.
+		{"No - we stay on Postgres.", true},
+		{"No – Postgres.", true},
 		{"We never commit .env files.", true},
 		{"No, we deploy with `make release`, not the script.", true},
 		{"Actually, the API lives in services/api now.", true},
@@ -62,6 +72,11 @@ func TestHasCue(t *testing.T) {
 		{"No idea what broke, take a look.", false},
 		// Fenced code is not the person's words.
 		{"Explain this code:\n```\n// never call this twice\nif always { run() }\n```", false},
+		{"Explain this:\n~~~\nalways: true\n~~~", false},
+		// A fence closes only with the mark that opened it.
+		{"~~~\n```\nnever\n~~~\nWhat does it do?", false},
+		// A hyphen inside a word is part of it.
+		{"Update the never-ending loop docs.", false},
 		// A question mark ends the question, whatever the words before it.
 		{"Should we always use Array.from here?", false},
 		{"Should we never use it?!", false},

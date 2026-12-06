@@ -86,8 +86,8 @@ var catalog = []Tool{
 			"type": "object",
 			"properties": {
 				"query": {"type": "string", "description": "Words to look for in the statement, the reason and the names."},
-				"path": {"type": "string", "description": "A path relative to the project root; finds the learnings that apply to it."},
-				"command": {"type": "string", "description": "A shell command; finds the learnings that apply to it."}
+				"path": {"type": "string", "description": "A path relative to the project root; finds the learnings scoped to it, and counts those that apply everywhere."},
+				"command": {"type": "string", "description": "A shell command; finds the learnings scoped to it, and counts those that apply everywhere."}
 			},
 			"additionalProperties": false
 		}`,

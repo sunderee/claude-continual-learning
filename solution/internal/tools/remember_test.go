@@ -174,6 +174,12 @@ func TestRememberForgivesMissingBackticks(t *testing.T) {
 		{"a path that is gone", `"until":"path src/old/ is gone"`, ledger.Scope{}, ledger.Until{Kind: ledger.UntilGone, Arg: "src/old/"}},
 		{"a date", `"until":"date 2027-01-31"`, ledger.Scope{}, ledger.Until{Kind: ledger.UntilDate, Date: ledger.Date{Year: 2027, Month: time.January, Day: 31}}},
 		{"a condition in quotes", `"until":"\"the client signs off\""`, ledger.Scope{}, ledger.Until{Kind: ledger.UntilConfirmed, Arg: "the client signs off"}},
+		// The first word's letter case is forgiven, as for applies_to.
+		{"a capital scope word", `"applies_to":"Paths src/api/**"`, ledger.Scope{Kind: ledger.Paths, Items: []string{"src/api/**"}}, ledger.Until{}},
+		{"a capital date", `"until":"Date 2027-01-31"`, ledger.Scope{}, ledger.Until{Kind: ledger.UntilDate, Date: ledger.Date{Year: 2027, Month: time.January, Day: 31}}},
+		{"a capital branch", `"until":"Branch redesign is merged"`, ledger.Scope{}, ledger.Until{Kind: ledger.UntilMerged, Arg: "redesign"}},
+		{"a capital tag in backticks", "\"until\":\"TAG `v2.*` exists\"", ledger.Scope{}, ledger.Until{Kind: ledger.UntilTag, Arg: "v2.*"}},
+		{"a capital path", `"until":"PATH src/old/ is gone"`, ledger.Scope{}, ledger.Until{Kind: ledger.UntilGone, Arg: "src/old/"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newProject(t)

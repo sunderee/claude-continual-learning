@@ -917,3 +917,16 @@ func TestLimits(t *testing.T) {
 		}
 	}
 }
+
+// TestParseErrorsWhole: a file too large is refused whole, and a file with
+// a bad line is not.
+func TestParseErrorsWhole(t *testing.T) {
+	_, err := ledger.Parse([]byte(strings.Repeat("x", ledger.MaxSize+1)))
+	if errs, ok := errors.AsType[ledger.ParseErrors](err); !ok || !errs.Whole() {
+		t.Errorf("a file over MaxSize gave %v, want one error for the whole file", err)
+	}
+	_, err = ledger.Parse([]byte("# Learnings\n\n## Active\n\nstray text\n\n## Ended\n"))
+	if errs, ok := errors.AsType[ledger.ParseErrors](err); !ok || errs.Whole() {
+		t.Errorf("a file with a bad line gave %v, want errors for its lines", err)
+	}
+}

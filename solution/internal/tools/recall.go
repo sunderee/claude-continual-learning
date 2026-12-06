@@ -35,9 +35,11 @@ type recallArgs struct {
 // against everything a learning holds, and the learnings that hold the
 // most of them come first. A path finds the learnings scoped to paths
 // whose globs match it, and a command those scoped to commands whose
-// patterns match one of its simple commands. With nothing given, it
-// lists every learning. It returns at most maxRecall, and says how many
-// more there are. No match is an empty result, not an error.
+// patterns match one of its simple commands; the result then counts the
+// active learnings that apply everywhere, which apply there too. With
+// nothing given, it lists every learning. It returns at most maxRecall,
+// and says how many more there are. No match is an empty result, not an
+// error.
 func (l *learnings) recall(_ context.Context, args jsontext.Value) (string, error) {
 	var a recallArgs
 	if err := json.Unmarshal(args, &a); err != nil {
@@ -98,8 +100,26 @@ func (l *learnings) recall(_ context.Context, args jsontext.Value) (string, erro
 	if more := len(hits) - maxRecall; more > 0 {
 		fmt.Fprintf(&b, "\n\n%d more match and are not shown; narrow the query to see them.", more)
 	}
-	if partial {
-		fmt.Fprintf(&b, "\n\nLEARNINGS.md has %d lines the program cannot read, so the learnings they are in were left out:", len(unreadable))
+	if a.Path != "" || a.Command != "" {
+		everywhere := 0
+		for _, e := range led.Entries {
+			if e.Ended.IsZero() && e.AppliesTo.Kind == ledger.Everywhere {
+				everywhere++
+			}
+		}
+		if everywhere > 0 {
+			fmt.Fprintf(&b, "\n\n%d active learnings apply everywhere, so here too. The session-start brief lists them, and recall without a path or a command finds them.", everywhere)
+		}
+	}
+	switch {
+	case unreadable.Whole():
+		b.WriteString("\n\nLEARNINGS.md cannot be read, so no learning was searched: " + unreadable[0].Msg + ".")
+	case partial:
+		lines := "lines"
+		if len(unreadable) == 1 {
+			lines = "line"
+		}
+		fmt.Fprintf(&b, "\n\nLEARNINGS.md has %d %s the program cannot read, and each learning with such a line was left out:", len(unreadable), lines)
 		for _, e := range unreadable[:min(len(unreadable), maxParseErrors)] {
 			b.WriteString("\n- " + e.Error())
 		}

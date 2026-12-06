@@ -89,6 +89,23 @@ func TestSessionStartNotices(t *testing.T) {
 	}
 }
 
+// TestSessionStartWholeFile: a ledger refused as a whole, such as one too
+// large to read, is one notice that says no learning is listed, not a
+// count of lines.
+func TestSessionStartWholeFile(t *testing.T) {
+	text := brief.SessionStart(brief.Input{
+		Ledger:      ledger.New(),
+		ParseErrors: ledger.ParseErrors{{Line: 0, Msg: "the file is larger than the 1048576 bytes the program reads"}},
+	})
+	if !strings.Contains(text, "larger than") || !strings.Contains(text, "no learning is listed") || strings.Contains(text, "1 lines") {
+		t.Errorf("the brief does not say the whole ledger was refused:\n%s", text)
+	}
+	text = brief.SessionStart(brief.Input{Ledger: ledger.New(), ParseErrors: ledger.ParseErrors{{Line: 7, Msg: "no Why"}}})
+	if !strings.Contains(text, "1 line ") || strings.Contains(text, "1 lines") {
+		t.Errorf("the brief does not count one line as one:\n%s", text)
+	}
+}
+
 // TestSessionStartCap: whatever the ledger holds, the brief stays under the
 // cap Claude Code puts on hook context, no one learning crowds out the rest,
 // and the brief ends with how many were left out and how to find them.

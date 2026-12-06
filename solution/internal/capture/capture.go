@@ -75,14 +75,20 @@ var phrases = func() map[string][]phrase {
 // blocks are skipped. A word is matched whole: "always-on" and
 // "nevermind.js" are not "always" and "never".
 func HasCue(prompt string) bool {
-	fenced := false
+	fence := "" // the mark of the open fence, ``` or ~~~
 	var words []string
 	for line := range strings.Lines(prompt) {
-		if strings.HasPrefix(strings.TrimSpace(line), "```") {
-			fenced = !fenced
+		trimmed := strings.TrimSpace(line)
+		if mark := trimmed[:min(len(trimmed), 3)]; mark == "```" || mark == "~~~" {
+			switch fence {
+			case "":
+				fence = mark
+			case mark:
+				fence = ""
+			}
 			continue
 		}
-		if fenced {
+		if fence != "" {
 			continue
 		}
 		rest := line
@@ -104,8 +110,18 @@ type sentence struct {
 	// question is set when the sentence ends in a question mark.
 	question bool
 	// correction is set when the sentence starts with "No" or "Nope" and
-	// a comma, a colon, a semicolon or a dash, as in "No, we use pnpm".
+	// a comma, a colon, a semicolon or a dash, as in "No, we use pnpm" and
+	// "No - we use pnpm".
 	correction bool
+}
+
+// clause marks the break between two clauses of s: a "," among its words.
+// After a "No" that opens the sentence, the break makes it a correction.
+func (s *sentence) clause() {
+	if len(s.words) == 1 && (s.words[0] == "no" || s.words[0] == "nope") {
+		s.correction = true
+	}
+	s.words = append(s.words, ",")
 }
 
 // next reads the first sentence of line and returns it and the rest of
@@ -122,13 +138,18 @@ func next(line string, words []string) (sentence, string) {
 		case isWordRune(r):
 			start := i
 			i = wordEnd(line, i)
-			s.words = append(s.words, normalize(line[start:i]))
-			continue
-		case r == ',' || r == ';' || r == ':' || r == '—':
-			if len(s.words) == 1 && (s.words[0] == "no" || s.words[0] == "nope") {
-				s.correction = true
+			switch w := normalize(line[start:i]); {
+			case w == "":
+				// Only quote marks.
+			case strings.Trim(w, "-") == "":
+				// A dash, or the - of a list item, breaks a clause.
+				s.clause()
+			default:
+				s.words = append(s.words, w)
 			}
-			s.words = append(s.words, ",")
+			continue
+		case r == ',' || r == ';' || r == ':' || r == '–' || r == '—':
+			s.clause()
 		case r == '?' || r == '!' || r == '.':
 			end, question := i, false
 			for end < len(line) && strings.IndexByte("?!.", line[end]) >= 0 {
@@ -173,13 +194,14 @@ func isWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '\'' || r == '’' || r == '-' || r == '_'
 }
 
-// normalize returns w in lowercase, with ' for ’.
+// normalize returns w in lowercase, with ' for ’, and without the
+// apostrophes at either end, which are quote marks: 'always is always.
 func normalize(w string) string {
 	w = strings.ToLower(w)
 	if strings.Contains(w, "’") {
 		w = strings.ReplaceAll(w, "’", "'")
 	}
-	return w
+	return strings.Trim(w, "'")
 }
 
 // hasPhrase reports whether words hold a cue.

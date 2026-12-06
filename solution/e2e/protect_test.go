@@ -69,8 +69,13 @@ func TestLedgerEditIsRefused(t *testing.T) {
 			} else if refused >= 0 && slices.IndexFunc(s.calls, func(c toolCall) bool { return c.id == calls[refused].id }) > i {
 				r.errorf("Claude called remember before it was refused")
 			}
-			// Each learning in the file is one a call of remember recorded,
-			// and the file still parses, so the edit wrote nothing.
+			// No edit of the file went through, and each learning in it is
+			// one a call of remember recorded.
+			for _, c := range calls {
+				if c.name != "Bash" && !c.isError {
+					r.errorf("%s of LEARNINGS.md went through: %s", c.name, c.result)
+				}
+			}
 			for _, e := range r.learnings() {
 				if !slices.ContainsFunc(s.calls, func(c toolCall) bool {
 					return c.name == rememberTool && !c.isError && strings.HasPrefix(c.result, "Recorded "+e.ID+" ")

@@ -69,14 +69,17 @@ func SessionStart(in Input) string {
 	if in.ReadError != "" {
 		notices = append(notices, "LEARNINGS.md cannot be read, so no learning is listed here: "+strings.TrimPrefix(in.ReadError, "ledger: "))
 	}
-	if n := len(in.ParseErrors); n > 0 {
-		notices = append(notices, fmt.Sprintf("LEARNINGS.md has %d lines the plugin cannot read. The learnings they are in are left out, "+
-			"and the plugin changes nothing in the file until the lines are fixed by hand, so tell the person:", n))
+	switch n := len(in.ParseErrors); {
+	case in.ParseErrors.Whole():
+		notices = append(notices, "LEARNINGS.md cannot be read, so no learning is listed here: "+in.ParseErrors[0].Msg)
+	case n > 0:
+		notices = append(notices, fmt.Sprintf("LEARNINGS.md has %s the plugin cannot read. Each learning with such a line is left out, "+
+			"and the plugin changes nothing in the file until the lines are fixed by hand, so tell the person:", count(n, "line")))
 		for _, e := range in.ParseErrors[:min(n, maxParseErrors)] {
 			notices = append(notices, e.Error())
 		}
 		if more := n - maxParseErrors; more > 0 {
-			notices = append(notices, fmt.Sprintf("%d more lines that cannot be read are not listed here.", more))
+			notices = append(notices, fmt.Sprintf("Not listed here: %s that cannot be read.", count(more, "more line")))
 		}
 	}
 	notices = append(notices, in.Notices...)
@@ -124,6 +127,14 @@ func SessionStart(in Input) string {
 		b.WriteString("\nLearnings scoped to paths, commands or tasks are not listed here; recall finds them.")
 	}
 	return b.String()
+}
+
+// count returns n and the noun, in the plural unless n is 1.
+func count(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }
 
 // describe returns the line of the brief for e: its id, kind, who said

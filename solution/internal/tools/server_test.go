@@ -349,6 +349,20 @@ func TestToolsWithoutAProject(t *testing.T) {
 	}
 }
 
+// TestToolsWithARelativeProject: a project folder that is not an absolute
+// path is named in the error, not taken for none.
+func TestToolsWithARelativeProject(t *testing.T) {
+	for _, tool := range ForProject("proj", nil) {
+		if tool.Name != "recall" {
+			continue
+		}
+		_, err := tool.Call(t.Context(), []byte(`{"query":"pnpm"}`))
+		if err == nil || !strings.Contains(err.Error(), `"proj"`) || !strings.Contains(err.Error(), "not an absolute path") {
+			t.Errorf("recall with a relative project folder: %v", err)
+		}
+	}
+}
+
 func TestPingAndNotifications(t *testing.T) {
 	s := start(t, Catalog())
 	for _, n := range []string{
