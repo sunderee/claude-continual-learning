@@ -158,6 +158,11 @@ type scenario struct {
 	repeat  int  // how many times it runs; 3 when zero
 	need    int  // how many runs must pass; all of them when zero
 	noHooks bool // load the plugin without its hooks, as a control
+	// acceptEdits starts Claude in the acceptEdits permission mode, as a
+	// person who accepts every edit would. Allow rules in the project's
+	// settings do not serve: Claude Code drops them in a folder it has not
+	// been told to trust.
+	acceptEdits bool
 	// program is what CONTINUAL_LEARNING_BIN names in its sessions:
 	// programPath when empty. A scenario whose program cannot run expects
 	// the plugin to be inactive, and its tool server not to connect.
@@ -205,7 +210,12 @@ func (r *run) writeFile(name, content string) {
 
 // ledger returns the project's LEARNINGS.md, or "" if there is none.
 func (r *run) ledger() string {
-	data, err := os.ReadFile(filepath.Join(r.project, "LEARNINGS.md"))
+	return r.readFile("LEARNINGS.md")
+}
+
+// readFile returns a file of the project, or "" if there is none.
+func (r *run) readFile(name string) string {
+	data, err := os.ReadFile(filepath.Join(r.project, filepath.FromSlash(name)))
 	if errors.Is(err, os.ErrNotExist) {
 		return ""
 	}
@@ -234,14 +244,18 @@ func (r *run) session(prompt string) *report {
 
 	ctx, cancel := context.WithTimeout(r.t.Context(), sessionTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, claudePath,
+	args := []string{
 		"--setting-sources", "project,local",
 		"--plugin-dir", plugins[!r.scenario.noHooks],
 		"--model", model,
 		"--output-format", "stream-json", "--verbose",
 		"--no-session-persistence",
 		"--debug-file", debugLog,
-		"-p", prompt)
+	}
+	if r.scenario.acceptEdits {
+		args = append(args, "--permission-mode", "acceptEdits")
+	}
+	cmd := exec.CommandContext(ctx, claudePath, append(args, "-p", prompt)...)
 	cmd.Dir = r.project
 	// The real launcher runs the program built from this module, so a
 	// session never downloads a release.

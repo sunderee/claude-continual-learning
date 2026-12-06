@@ -246,10 +246,11 @@ func TestEveryWriteIsChecked(t *testing.T) {
 }
 
 // TestOnlyTheStoreTouchesTheLedger: no function outside internal/ledger
-// both names LEARNINGS.md in a constant and calls the os package, so every
-// read and write of the file goes through the ledger store, which refuses
-// a linked file and changes the file under the lock. The test does not see
-// a name built at run time, or one a function is handed by another.
+// both names LEARNINGS.md in a constant and calls the os package, other
+// than to look at a file without opening it, so every read and write of
+// the file goes through the ledger store, which refuses a linked file and
+// changes the file under the lock. The test does not see a name built at
+// run time, or one a function is handed by another.
 func TestOnlyTheStoreTouchesTheLedger(t *testing.T) {
 	_, pkgs := typeCheck(t)
 	seen := false
@@ -267,7 +268,7 @@ func TestOnlyTheStoreTouchesTheLedger(t *testing.T) {
 						return true
 					}
 					if id, ok := e.(*ast.Ident); ok {
-						if fn, ok := p.info.Uses[id].(*types.Func); ok && fn.Pkg() != nil && fn.Pkg().Path() == "os" {
+						if fn, ok := p.info.Uses[id].(*types.Func); ok && fn.Pkg() != nil && fn.Pkg().Path() == "os" && !looksOnly[fn.FullName()] {
 							callsOS = true
 						}
 					}
@@ -290,6 +291,13 @@ func TestOnlyTheStoreTouchesTheLedger(t *testing.T) {
 	if !seen {
 		t.Errorf("no function names %s and calls the os package: the test no longer sees the store", ledger.File)
 	}
+}
+
+// looksOnly are the functions of the os package that look at a file
+// without opening it, which code that checks paths, such as the hook that
+// refuses edits of the ledger, may call on it.
+var looksOnly = map[string]bool{
+	"os.Stat": true, "os.Lstat": true, "os.SameFile": true, "os.Readlink": true, "os.ReadDir": true,
 }
 
 // funcName names a function as pkg.Func, pkg.T.Method or pkg.(*T).Method.

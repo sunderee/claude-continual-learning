@@ -47,6 +47,19 @@ func TestIsOwn(t *testing.T) {
 	}
 }
 
+// TestFullName: each tool's full name is the one Claude Code gives it, and
+// IsOwn knows it.
+func TestFullName(t *testing.T) {
+	if got, want := FullName("remember"), "mcp__plugin_continual-learning_learnings__remember"; got != want {
+		t.Errorf("FullName(remember) = %q, want %q", got, want)
+	}
+	for _, tool := range Catalog() {
+		if !IsOwn(FullName(tool.Name)) {
+			t.Errorf("IsOwn(FullName(%q)) = false", tool.Name)
+		}
+	}
+}
+
 func TestCatalogNamesAreUnique(t *testing.T) {
 	var names []string
 	for _, tool := range Catalog() {
