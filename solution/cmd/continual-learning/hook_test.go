@@ -48,13 +48,32 @@ func errorLog(t *testing.T, project string) string {
 // prompt.
 const allow = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}` + "\n"
 
-// wantAnswer returns what the hook must print for a recorded event. The one
-// call of the plugin's own tool is allowed; nothing else gets an answer yet.
-func wantAnswer(file string) string {
-	if filepath.Base(file) == "pre-tool-use-mcp.json" {
-		return allow
+// checkAnswer checks what the hook printed for a recorded event, out. The
+// one call of the plugin's own tool is allowed. Each SessionStart gets the
+// brief, whose notices depend on the machine's git, so only its shape is
+// checked. No other event gets an answer yet.
+func checkAnswer(t *testing.T, file, out string) {
+	t.Helper()
+	name := filepath.Base(file)
+	switch {
+	case name == "pre-tool-use-mcp.json":
+		if out != allow {
+			t.Errorf("%s: stdout %q, want %q", name, out, allow)
+		}
+	case strings.HasPrefix(name, "session-start-"):
+		var a struct {
+			HookSpecificOutput struct {
+				HookEventName     string `json:"hookEventName"`
+				AdditionalContext string `json:"additionalContext"`
+			} `json:"hookSpecificOutput"`
+		}
+		if err := json.Unmarshal([]byte(out), &a); err != nil || a.HookSpecificOutput.HookEventName != "SessionStart" ||
+			!strings.Contains(a.HookSpecificOutput.AdditionalContext, "LEARNINGS.md") || !strings.HasSuffix(out, "}\n") {
+			t.Errorf("%s: stdout %q, want the brief", name, out)
+		}
+	case out != "":
+		t.Errorf("%s: stdout %q, want nothing", name, out)
 	}
-	return ""
 }
 
 // env returns an environment that holds vars, as NAME=value.
@@ -85,9 +104,10 @@ func TestRunHook(t *testing.T) {
 			project := t.TempDir()
 			var stdout, stderr bytes.Buffer
 			code := run([]string{"hook"}, bytes.NewReader(input), &stdout, &stderr, env(map[string]string{"CLAUDE_PROJECT_DIR": project}))
-			if want := wantAnswer(file); code != 0 || stdout.String() != want || stderr.Len() > 0 {
-				t.Errorf("%s: exit %d, stdout %q, stderr %q; want 0 and stdout %q", filepath.Base(file), code, stdout.String(), stderr.String(), want)
+			if code != 0 || stderr.Len() > 0 {
+				t.Errorf("%s: exit %d, stderr %q; want 0 and nothing", filepath.Base(file), code, stderr.String())
 			}
+			checkAnswer(t, file, stdout.String())
 			if entries, _ := os.ReadDir(project); len(entries) > 0 {
 				t.Errorf("%s: the hook wrote into the project with nothing to log", filepath.Base(file))
 			}
@@ -323,9 +343,7 @@ func TestHookContract(t *testing.T) {
 		var times []time.Duration
 		for range 3 {
 			out, elapsed, _ := execHook(t, bin, project, input)
-			if want := wantAnswer(file); out != want {
-				t.Errorf("%s: stdout %q, want %q", filepath.Base(file), out, want)
-			}
+			checkAnswer(t, file, out)
 			times = append(times, elapsed)
 		}
 		best := slices.Min(times)
