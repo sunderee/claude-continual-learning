@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json/v2"
 	"slices"
 	"time"
 
@@ -24,13 +25,14 @@ type learner struct {
 	folder  *state.Folder
 }
 
-// failed handles PostToolUseFailure. A shell command that failed, was not
-// interrupted, and did more than look around, is kept with an excerpt of
-// its error, in place of an earlier failure of the same command. A
-// command that may hold a secret is not kept, and an error that may hold
-// one is kept without its excerpt.
+// failed handles PostToolUseFailure. A shell command that ran and failed,
+// was not interrupted, and did more than look around, is kept with an
+// excerpt of its error, in place of an earlier failure of the same
+// command, whose commands that worked it keeps. A command that may hold
+// a secret is not kept, and an error that may hold one is kept without
+// its excerpt.
 func (l *learner) failed(ctx context.Context, e *hook.PostToolUseFailure) error {
-	if e.ToolName != "Bash" || e.IsInterrupt {
+	if e.ToolName != "Bash" || e.IsInterrupt || !lesson.Exited(e.Error) {
 		return nil
 	}
 	cmd := lesson.Command(inputText(e.ToolInput, "command"))
@@ -50,7 +52,11 @@ func (l *learner) failed(ctx context.Context, e *hook.PostToolUseFailure) error 
 		f.Excerpt = ""
 	}
 	return l.folder.UpdateSession(ctx, e.SessionID, func(s *state.Session) {
-		s.Failures = append(slices.DeleteFunc(s.Failures, func(x state.Failure) bool { return x.Command == cmd }), f)
+		if i := slices.IndexFunc(s.Failures, func(x state.Failure) bool { return x.Command == cmd }); i >= 0 {
+			f.Then = s.Failures[i].Then
+			s.Failures = slices.Delete(s.Failures, i, i+1)
+		}
+		s.Failures = append(s.Failures, f)
 		if n := len(s.Failures) - lesson.Kept; n > 0 {
 			s.Failures = slices.Delete(s.Failures, 0, n)
 		}
@@ -58,17 +64,18 @@ func (l *learner) failed(ctx context.Context, e *hook.PostToolUseFailure) error 
 }
 
 // succeeded handles the PostToolUse of a shell command, which worked. It
-// pairs each failure still waiting with it, when it may be the way round
-// the failure. The same command working is a retry: that failure passed
-// by itself, and goes.
+// adds it to the commands that worked after each failure it may be the
+// way round. The same command working is a retry: that failure passed by
+// itself, and goes. A command put in the background has only started,
+// and counts for nothing.
 func (l *learner) succeeded(ctx context.Context, e *hook.PostToolUse) error {
-	if e.ToolName != "Bash" {
+	if e.ToolName != "Bash" || inBackground(e.ToolInput) {
 		return nil
 	}
 	cmd := lesson.Command(inputText(e.ToolInput, "command"))
 	s, err := l.folder.Session(ctx, e.SessionID)
 	if err != nil || !slices.ContainsFunc(s.Failures, func(f state.Failure) bool {
-		return f.Command == cmd || f.Then == "" && lesson.Follows(f.Command, cmd)
+		return f.Command == cmd || lesson.Follows(f.Command, cmd)
 	}) {
 		return err
 	}
@@ -80,17 +87,27 @@ func (l *learner) succeeded(ctx context.Context, e *hook.PostToolUse) error {
 	return l.folder.UpdateSession(ctx, e.SessionID, func(s *state.Session) {
 		s.Failures = slices.DeleteFunc(s.Failures, func(f state.Failure) bool { return f.Command == cmd })
 		for i, f := range s.Failures {
-			if keep && f.Then == "" && lesson.Follows(f.Command, cmd) {
-				s.Failures[i].Then = cmd
+			if keep && lesson.Follows(f.Command, cmd) {
+				s.Failures[i].Then = lesson.Worked(f.Then, cmd)
 			}
 		}
 	})
 }
 
+// inBackground reports whether a shell call's input puts the command in
+// the background.
+func inBackground(input []byte) bool {
+	var in struct {
+		RunInBackground bool `json:"run_in_background"`
+	}
+	return json.Unmarshal(input, &in) == nil && in.RunInBackground
+}
+
 // ask returns what Stop asks Claude about the session's failures that a
 // later command worked round and no learning covers, or "". It forgets
 // every paired failure, so each is asked about once. It asks nothing when
-// Claude is already going on because of a Stop hook.
+// Claude is already going on because of a Stop hook, and forgets nothing
+// when the ledger cannot be read, since it cannot tell what is covered.
 func (l *learner) ask(ctx context.Context, e *hook.Stop) (string, error) {
 	if e.StopHookActive {
 		return "", nil
@@ -99,7 +116,10 @@ func (l *learner) ask(ctx context.Context, e *hook.Stop) (string, error) {
 	if err != nil || !slices.ContainsFunc(s.Failures, paired) {
 		return "", err
 	}
-	led, _ := ledger.NewStore(l.project, l.environ).Read()
+	led, err := ledger.NewStore(l.project, l.environ).Read()
+	if err != nil {
+		return "", err
+	}
 	var asked []state.Failure
 	err = l.folder.UpdateSession(ctx, e.SessionID, func(s *state.Session) {
 		asked = nil
@@ -121,7 +141,7 @@ func (l *learner) ask(ctx context.Context, e *hook.Stop) (string, error) {
 	return lesson.Ask(asked), nil
 }
 
-func paired(f state.Failure) bool { return f.Then != "" }
+func paired(f state.Failure) bool { return len(f.Then) > 0 }
 
 // covered reports whether an active learning of l is scoped to commands
 // that match cmd, as a lesson about it is.

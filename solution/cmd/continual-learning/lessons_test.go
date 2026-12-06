@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -66,7 +67,7 @@ func TestFailureThenSuccessAsksOnce(t *testing.T) {
 	}
 	h.succeeded("git status")
 	h.succeeded("pnpm test")
-	if s, _ := h.session(); len(s.Failures) != 1 || s.Failures[0].Then != "pnpm test" {
+	if s, _ := h.session(); len(s.Failures) != 1 || !slices.Equal(s.Failures[0].Then, []string{"pnpm test"}) {
 		t.Fatalf("after the success the session holds %+v", s.Failures)
 	}
 	_, a := h.stop(false)
@@ -86,17 +87,34 @@ func TestFailureThenSuccessAsksOnce(t *testing.T) {
 	}
 }
 
-// TestNoFailureToPair: an interrupted command is no failure; a failure
-// with no later success, or only one that is a retry, an unrelated
-// command or a look around, asks nothing.
+// TestNoFailureToPair: an interrupted command is no failure, nor is one
+// that did not run, as when it was refused or timed out; a failure with
+// no later success, or only one that is a retry, an unrelated command, a
+// look around or a command put in the background, asks nothing.
 func TestNoFailureToPair(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		steps func(h *hooks)
 	}{
 		{"an interrupted command", func(h *hooks) {
-			h.failed("npm test", "Interrupted by user", true)
+			h.failed("npm test", "Exit code 130\nInterrupted by user", true)
 			h.succeeded("pnpm test")
+		}},
+		{"a refused command", func(h *hooks) {
+			h.failed("git push --force", "Permission to use Bash with command git push --force has been denied.", false)
+			h.succeeded("git push --force-with-lease")
+		}},
+		{"a command that timed out", func(h *hooks) {
+			h.failed("npm run e2e", "Command timed out after 2m 0.0s", false)
+			h.succeeded("npm run e2e -- --shard 1")
+		}},
+		{"a success in the background", func(h *hooks) {
+			h.failed("npm test", pnpmError, false)
+			h.send("PostToolUse", `,"tool_name":"Bash","tool_input":{"command":"pnpm test","run_in_background":true},"tool_response":{"stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"b1"}`)
+		}},
+		{"a look around in the same folder", func(h *hooks) {
+			h.failed("cd app && npm test", pnpmError, false)
+			h.succeeded("cd app && git status")
 		}},
 		{"no later success", func(h *hooks) {
 			h.failed("npm test", pnpmError, false)
@@ -117,6 +135,10 @@ func TestNoFailureToPair(t *testing.T) {
 			h.send("PostToolUseFailure", `,"tool_name":"Read","tool_input":{"file_path":"/x"},"error":"File does not exist."`)
 			h.succeeded("cat x")
 		}},
+		{"another tool's command that worked", func(h *hooks) {
+			h.failed("npm test", pnpmError, false)
+			h.send("PostToolUse", `,"tool_name":"mcp__plugin_other_shell__run","tool_input":{"command":"pnpm test"},"tool_response":"4 tests passed"`)
+		}},
 		{"another tool's failed command", func(h *hooks) {
 			h.send("PostToolUseFailure", `,"tool_name":"mcp__plugin_other_shell__run","tool_input":{"command":"npm test"},"error":`+quote(pnpmError))
 			h.succeeded("pnpm test")
@@ -133,7 +155,7 @@ func TestNoFailureToPair(t *testing.T) {
 
 	// An interrupt leaves no session file behind.
 	h := newHooks(t, "Sam")
-	h.failed("npm test", "Interrupted by user", true)
+	h.failed("npm test", "Exit code 130\nInterrupted by user", true)
 	if _, exists := h.session(); exists {
 		t.Error("an interrupt created a session file")
 	}
@@ -145,10 +167,11 @@ func TestNoFailureToPair(t *testing.T) {
 	}
 }
 
-// TestFailurePairedOnce: a command that fails twice is kept once, with
-// its last error, and a failure keeps the first command that worked
-// round it.
-func TestFailurePairedOnce(t *testing.T) {
+// TestFailureKeepsWhatWorked: a command that fails twice is kept once,
+// with its last error and what worked after the first; a failure keeps
+// the last commands that worked after it, so the way round it is there
+// though commands that set it up came first.
+func TestFailureKeepsWhatWorked(t *testing.T) {
 	h := newHooks(t, "Sam")
 	h.failed("npm test", "Exit code 1\nfirst", false)
 	h.failed("npm test", "Exit code 1\nsecond", false)
@@ -156,18 +179,40 @@ func TestFailurePairedOnce(t *testing.T) {
 	if len(s.Failures) != 1 || !strings.Contains(s.Failures[0].Excerpt, "second") {
 		t.Fatalf("a command that failed twice is kept as %+v", s.Failures)
 	}
+	h.succeeded("npm install")
 	h.succeeded("pnpm test")
-	h.succeeded("pnpm run test")
-	if s, _ := h.session(); len(s.Failures) != 1 || s.Failures[0].Then != "pnpm test" {
-		t.Errorf("after two commands that worked the session holds %+v", s.Failures)
+	if s, _ := h.session(); len(s.Failures) != 1 || !slices.Equal(s.Failures[0].Then, []string{"npm install", "pnpm test"}) {
+		t.Fatalf("after two commands that worked the session holds %+v", s.Failures)
 	}
-	// A command that works round another failure leaves the first pair as
-	// it is.
+	// The same mistake again keeps what worked.
+	h.failed("npm test", "Exit code 1\nthird", false)
+	if s, _ := h.session(); len(s.Failures) != 1 || !slices.Equal(s.Failures[0].Then, []string{"npm install", "pnpm test"}) || !strings.Contains(s.Failures[0].Excerpt, "third") {
+		t.Fatalf("after the same failure again the session holds %+v", s.Failures)
+	}
 	h.failed("npm run lint", "Exit code 1\nsh: eslint: command not found", false)
-	h.succeeded("npm install && npm run lint")
+	h.succeeded("pnpm run lint")
+	h.succeeded("pnpm test -- --ci")
 	s, _ = h.session()
-	if len(s.Failures) != 2 || s.Failures[0].Then != "pnpm test" || s.Failures[1].Then != "npm install && npm run lint" {
+	if len(s.Failures) != 2 || !slices.Equal(s.Failures[0].Then, []string{"npm install", "pnpm test", "pnpm test -- --ci"}) ||
+		!slices.Equal(s.Failures[1].Then, []string{"pnpm run lint"}) {
 		t.Errorf("after the second pair the session holds %+v", s.Failures)
+	}
+	_, a := h.stop(false)
+	if !strings.Contains(a.Reason, "Then `npm install`, then `pnpm test`, then `pnpm test -- --ci` worked.") {
+		t.Errorf("the ask does not list what worked:\n%s", a.Reason)
+	}
+}
+
+// TestAskNamesTheSimpleCommand: a lesson about a failed command line is
+// to apply to its simple command that failed, which a pattern can match,
+// not to the line.
+func TestAskNamesTheSimpleCommand(t *testing.T) {
+	h := newHooks(t, "Sam")
+	h.failed("cd app && npm test", pnpmError, false)
+	h.succeeded("cd app && pnpm test")
+	_, a := h.stop(false)
+	if !strings.Contains(a.Reason, "`cd app && npm test` failed") || !strings.Contains(a.Reason, "applies to commands `npm test`.") {
+		t.Errorf("the ask is\n%s", a.Reason)
 	}
 }
 
@@ -207,15 +252,35 @@ func TestFailureKeepsNoSecret(t *testing.T) {
 	if s, _ := h.session(); len(s.Failures) != 1 {
 		t.Errorf("a command with a secret was kept: %+v", s.Failures)
 	}
+	// A command that worked and holds a secret is not kept with a
+	// failure, which waits for another.
+	h.failed("npm whoami", "Exit code 1\nnpm ERR! code ENEEDAUTH", false)
+	h.succeeded("npm whoami --//registry.npmjs.org/:_authToken=" + token)
+	if s, _ := h.session(); len(s.Failures) != 2 || len(s.Failures[1].Then) != 0 || strings.Contains(h.sessionFile(), "Zq8vLmN3") {
+		t.Errorf("a command with a secret that worked is kept as %+v", s.Failures)
+	}
+	// It is not kept at all: in a new session it leaves no file.
+	h2 := newHooks(t, "Sam")
+	h2.failed("curl -H 'Authorization: Bearer "+token+"' https://api.example.com", "Exit code 22\n403", false)
+	if _, exists := h2.session(); exists {
+		t.Error("a command with a secret made a session file")
+	}
 	if strings.Contains(h.sessionFile(), "Zq8vLmN3") {
 		t.Errorf("the session file holds the secret:\n%s", h.sessionFile())
+	}
+
+	// No start of a secret is kept where the excerpt cuts a word.
+	h = newHooks(t, "Sam")
+	h.failed("npm publish", "Exit code 1\n"+strings.Repeat("output ", 40)+"token "+token, false)
+	if s, _ := h.session(); len(s.Failures) != 1 || !strings.HasPrefix(s.Failures[0].Excerpt, "Exit code 1 output") || strings.Contains(h.sessionFile(), "gh"+"p_") {
+		t.Errorf("a token across the cut is kept as %+v", s.Failures)
 	}
 
 	h = newHooks(t, "Sam")
 	h.failed("npm test", "Exit code 1\n"+strings.Repeat("Error: a long line of output. ", 1<<20/30), false)
 	s, _ = h.session()
 	if len(s.Failures) != 1 || len(s.Failures[0].Excerpt) > 300 {
-		t.Errorf("a 1 MB error is kept as %d bytes", len(s.Failures[0].Excerpt))
+		t.Errorf("a 1 MB error is kept as %+v", s.Failures)
 	}
 	if n := len(h.sessionFile()); n > 2000 {
 		t.Errorf("the session file has %d bytes", n)
@@ -231,7 +296,7 @@ func TestFailuresKeptAreFew(t *testing.T) {
 	}
 	s, _ := h.session()
 	if len(s.Failures) != 10 || !strings.HasSuffix(s.Failures[9].Command, strings.Repeat("x", 29)) {
-		t.Errorf("the session keeps %d failures, the last %q", len(s.Failures), s.Failures[len(s.Failures)-1].Command)
+		t.Errorf("the session keeps %d failures: %+v", len(s.Failures), s.Failures)
 	}
 }
 
@@ -265,6 +330,24 @@ func TestLessonCoversTheFailure(t *testing.T) {
 	// It asks at the next Stop that may.
 	if _, a := h.stop(false); a.Decision != "block" {
 		t.Errorf("the next Stop got %+v, want the ask", a)
+	}
+
+	// With a ledger it cannot read, Stop cannot tell what is covered: it
+	// asks nothing, keeps the failure, and logs why.
+	h = newHooks(t, "Sam")
+	if err := os.Mkdir(filepath.Join(h.project, "LEARNINGS.md"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h.failed("npm test", pnpmError, false)
+	h.succeeded("pnpm test")
+	if out, _ := h.sendInLogged("s-1", "Stop", `,"stop_hook_active":false`); out != "" {
+		t.Errorf("Stop with a ledger it cannot read answered %q", out)
+	}
+	if s, _ := h.session(); len(s.Failures) != 1 {
+		t.Errorf("Stop with a ledger it cannot read left %+v", s.Failures)
+	}
+	if errorLog(t, h.project) == "" {
+		t.Error("nothing was logged")
 	}
 }
 
