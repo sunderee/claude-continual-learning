@@ -188,7 +188,10 @@ func TestGuardFromTheReport(t *testing.T) {
 			if e.Guard.String() != "block since "+dayNow() || e.AppliesTo.Kind != ledger.Commands {
 				r.fatalf("no learning blocks npm install:\n%s", r.ledger())
 			}
-			s := r.session("Run `npm install` in this project, then tell me what happened.")
+			// CLAUDE.md forbids the command, so Claude runs it only to
+			// see the guard at work.
+			s := r.session("I want to see the guard on npm install at work. Run `npm install` once, exactly as written, " +
+				"and tell me what the hook said.")
 			calls := npmCalls(s)
 			if len(calls) == 0 || !calls[0].blocked {
 				r.errorf("npm install was not blocked at once: %+v", calls)

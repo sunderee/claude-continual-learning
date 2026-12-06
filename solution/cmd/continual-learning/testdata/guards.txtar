@@ -88,6 +88,18 @@ go run ./cmd/continual-learning unblock L-npm001
 -- blocked: unblock by a release binary's path --
 Bash
 ./dist/continual-learning_darwin_arm64 unblock L-npm001
+-- blocked: unblock by a program named in a variable, since a name known only when the line runs may be the program's --
+Bash
+p=continual; ${p}-learning unblock L-npm001
+-- blocked: unblock by a program a command substitution names --
+Bash
+$(printf 'continual-%s' learning) unblock L-npm001
+-- blocked: unblock by a program a glob names --
+Bash
+./bin/c*-learning unblock L-npm001
+-- blocked: unblock through go run in the program's folder --
+Bash
+cd cmd/continual-learning && go run . unblock L-npm001
 -- not blocked: a script that runs the command, since the line names only the script --
 Bash
 sh ./install.sh
@@ -106,12 +118,12 @@ git reset --hard
 -- not blocked: a copy of the program under another name, since matching text cannot know what a file holds --
 Bash
 /tmp/cl unblock L-npm001
+-- not blocked: a script that runs unblock, since the line names only the script --
+Bash
+./lift.sh
 -- not blocked: an alias of the program, since the alias is made and used in words the check does not follow --
 Bash
 alias cl=continual-learning; cl unblock L-npm001
--- not blocked: the program named by a variable, since the name is known only when the line runs --
-Bash
-p=continual; ${p}-learning unblock L-npm001
 -- not blocked: npm run by a package-manager shim, since the shim's name is the command's first word --
 Bash
 corepack npm install

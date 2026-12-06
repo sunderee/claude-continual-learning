@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/guard"
 	"github.com/sunderee/claude-continual-learning/solution/internal/hook"
@@ -26,40 +27,53 @@ type guarder struct {
 	d       *deliverer // tells where a file is
 }
 
+// alongside is how soon after a reminder a matching call is taken to
+// have come with the call that got it: Claude sends several calls at
+// once, and their hooks run one after the other, before Claude has read
+// the reminder. Such a call is reminded too, and breaks nothing. A call
+// Claude makes after reading the reminder takes a turn of the model,
+// well over this.
+var alongside = time.Second
+
 // check returns why the call e must not run, or "" when no guard stops
-// it. The error is about what could not be kept; the reason stands
-// either way.
-func (g *guarder) check(ctx context.Context, e *hook.PreToolUse) (string, error) {
+// it, and the rules it breaks if it runs. The error is about what could
+// not be kept; the reason stands either way.
+func (g *guarder) check(ctx context.Context, e *hook.PreToolUse) (string, []ledger.Entry, error) {
 	c, ok := g.call(e)
 	if !ok {
-		return "", nil
+		return "", nil, nil
 	}
 	l, _ := ledger.NewStore(g.project, g.environ).Read()
 	if l == nil {
 		// The brief tells Claude about a ledger that cannot be read; lines
 		// that cannot be read leave out only their learnings.
-		return "", nil
+		return "", nil, nil
 	}
 	es := slices.DeleteFunc(slices.Clone(l.Entries), func(x ledger.Entry) bool { return !guard.Applies(x, c) })
 	if len(es) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
 	var v guard.Verdict
+	now := time.Now()
 	err := g.folder.UpdateSession(ctx, e.SessionID, func(s *state.Session) {
-		v = guard.Judge(es, c, s.Reminded)
+		reminded := s.Reminded
+		if now.Sub(s.RemindedAt) < alongside {
+			reminded = nil
+		}
+		v = guard.Judge(es, c, reminded)
 		for _, x := range v.Remind {
-			s.Reminded = append(s.Reminded, x.ID)
+			if !slices.Contains(s.Reminded, x.ID) {
+				s.Reminded = append(s.Reminded, x.ID)
+			}
+			s.RemindedAt = now
 		}
 	})
 	if err != nil {
 		// With no session file to remember a reminder in, every matching
 		// call is reminded, and none is taken for a breach.
-		return guard.Judge(es, c, nil).Reason(), err
+		return guard.Judge(es, c, nil).Reason(), nil, err
 	}
-	if len(v.Breached) > 0 {
-		return "", g.breach(ctx, v.Breached)
-	}
-	return v.Reason(), nil
+	return v.Reason(), v.Breached, nil
 }
 
 // call returns the call e as a guard sees it, and false when no guard can

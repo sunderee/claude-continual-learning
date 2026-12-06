@@ -53,7 +53,9 @@ func (l *learnings) store() (*ledger.Store, error) {
 	case !filepath.IsAbs(l.project):
 		return nil, fmt.Errorf("the plugin's tool server was given the project folder %q, which is not an absolute path, so it uses no LEARNINGS.md", l.project)
 	}
-	return ledger.NewStore(l.project, l.environ), nil
+	s := ledger.NewStore(l.project, l.environ)
+	s.KeepBlocks = true // no tool lifts a block
+	return s, nil
 }
 
 // oneLine returns s with each run of white space, line and paragraph

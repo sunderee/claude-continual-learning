@@ -127,8 +127,8 @@ func (l *learnings) fromInstruction(ctx context.Context, s *ledger.Store, a guar
 	}
 	for _, e := range led.Entries {
 		if e.Ended.IsZero() && strings.EqualFold(e.Statement, line.Text) {
-			if err := guard.Checkable(e.AppliesTo); err != nil {
-				return ledger.Entry{}, fmt.Errorf("%s already holds this rule, and cannot have a guard: %w", e.ID, err)
+			if e.AppliesTo.String() != scope.String() {
+				return ledger.Entry{}, fmt.Errorf("%s already holds this rule, and applies to %s, not %s. Guard it by its id, or, to change what it applies to, supersede it with remember first", e.ID, e.AppliesTo, scope)
 			}
 			return e, nil
 		}

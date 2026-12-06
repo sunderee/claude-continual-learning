@@ -1162,3 +1162,35 @@ func TestSetGuard(t *testing.T) {
 		t.Errorf("a new block is not dated today by the store:\n%s", got)
 	}
 }
+
+// TestKeepBlocks: a store that keeps blocks, as the tools' does, refuses
+// to end or supersede a blocked learning and changes nothing; it ends one
+// in remind mode. A store that does not, as the person's end, ends a
+// blocked one.
+func TestKeepBlocks(t *testing.T) {
+	ctx := t.Context()
+	const pricing = "- Refs: `src/web/pricing/`\n"
+	dir := newProject(t, replaceOnce(t, everyForm(t), "- Guard: remind\n"+pricing, "- Guard: block since 2026-11-10\n"+pricing))
+	keeping := newStore(dir, "L-new001")
+	keeping.KeepBlocks = true
+	before := ledgerIn(t, dir)
+	if err := keeping.End(ctx, "L-k7q2m9", "The person said so."); !errors.Is(err, ledger.ErrBlocked) || !strings.Contains(err.Error(), "L-k7q2m9") {
+		t.Errorf("End of a block gave %v, want ErrBlocked naming it", err)
+	}
+	if _, err := keeping.Supersede(ctx, "L-k7q2m9", temporal()); !errors.Is(err, ledger.ErrBlocked) {
+		t.Errorf("Supersede of a block gave %v, want ErrBlocked", err)
+	}
+	if ledgerIn(t, dir) != before {
+		t.Error("a store that keeps blocks changed a blocked learning")
+	}
+	if err := newStore(dir).End(ctx, "L-k7q2m9", "The person said so."); err != nil {
+		t.Errorf("the person's End of a block: %v", err)
+	}
+
+	reminded := newProject(t, everyForm(t))
+	keeping = newStore(reminded, "L-new001")
+	keeping.KeepBlocks = true
+	if _, err := keeping.Supersede(ctx, "L-k7q2m9", temporal()); err != nil {
+		t.Errorf("Supersede of a learning in remind mode: %v", err)
+	}
+}

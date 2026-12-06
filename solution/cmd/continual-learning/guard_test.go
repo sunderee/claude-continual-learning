@@ -286,3 +286,78 @@ func TestGuardComesBeforeDelivery(t *testing.T) {
 		t.Errorf("a line that removes the ledger got %q: %s", d, reason)
 	}
 }
+
+// TestGuardCallsSentTogether: calls Claude sends at once, whose hooks run
+// before it has read the reminder, are all reminded, and none is a
+// breach; a repeat after the window is.
+func TestGuardCallsSentTogether(t *testing.T) {
+	old := alongside
+	alongside = time.Minute
+	t.Cleanup(func() { alongside = old })
+	h := guarded(t, npmRule("Guard: remind"))
+	for _, cmd := range []string{"npm install", "cd app && npm install", "npm install lodash"} {
+		if d, reason := decision(h.bash("s-1", "default", cmd)); d != "deny" || !strings.Contains(reason, "Stopped once") {
+			t.Errorf("%q, sent with the first, got %q: %s", cmd, d, reason)
+		}
+	}
+	if n := h.state().Breaches["L-npm001"]; n != 0 || h.entries()["L-npm001"].Guard.Mode != ledger.Remind {
+		t.Errorf("calls sent together counted %d breaches; the guard is %v", n, h.entries()["L-npm001"].Guard)
+	}
+	s, err := state.NewFolder(h.project, h.environ, nil).Session(t.Context(), "s-1")
+	if err != nil || strings.Join(s.Reminded, " ") != "L-npm001" {
+		t.Errorf("the session was reminded of %v, %v; want L-npm001 once", s.Reminded, err)
+	}
+
+	alongside = 0
+	if d, reason := decision(h.bash("s-1", "default", "npm install")); d != "" {
+		t.Errorf("the repeat after the window got %q: %s", d, reason)
+	}
+	if n := h.state().Breaches["L-npm001"]; n != 1 {
+		t.Errorf("the repeat after the window counted %d breaches, want 1", n)
+	}
+}
+
+// TestGuardRemindsAgainAfterClear: compaction and /clear take the reminder
+// out of Claude's context, so the next matching call is reminded again,
+// not a breach; a resumed session keeps it.
+func TestGuardRemindsAgainAfterClear(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		breach bool
+	}{{"clear", false}, {"compact", false}, {"resume", true}} {
+		h := guarded(t, npmRule("Guard: remind"))
+		if d, _ := decision(h.bash("s-1", "default", "npm install")); d != "deny" {
+			t.Fatalf("%s: the first call got %q", tc.source, d)
+		}
+		h.sendIn("s-1", "SessionStart", `,"source":`+quote(tc.source))
+		d, reason := decision(h.bash("s-1", "default", "npm install"))
+		breached := h.state().Breaches["L-npm001"] == 1
+		if breached != tc.breach || (d == "deny") == tc.breach {
+			t.Errorf("after SessionStart from %s, the repeat got %q (breach %v), want a breach %v: %s", tc.source, d, breached, tc.breach, reason)
+		}
+	}
+}
+
+// TestBreachWaitsForTheStopBeforeACommand: a repeat that the stop before a
+// command denies, to give an unguarded learning, does not run, so it is
+// no breach; the repeat after it is.
+func TestBreachWaitsForTheStopBeforeACommand(t *testing.T) {
+	h := guarded(t,
+		npmRule("Guard: remind"),
+		learning("L-c0md02", "Run pnpm install after pulling.", "Applies to: commands `npm install`"))
+	if d, reason := decision(h.bash("s-1", "default", "npm install")); d != "deny" || !strings.Contains(reason, "Stopped once") {
+		t.Fatalf("the first call got %q: %s", d, reason)
+	}
+	if d, reason := decision(h.bash("s-1", "default", "npm install")); d != "deny" || !strings.Contains(reason, "L-c0md02") {
+		t.Fatalf("the second call got %q, want the other learning: %s", d, reason)
+	}
+	if n := h.state().Breaches["L-npm001"]; n != 0 || h.entries()["L-npm001"].Guard.Mode != ledger.Remind {
+		t.Errorf("a call the stop denied counted %d breaches; the guard is %v", n, h.entries()["L-npm001"].Guard)
+	}
+	if d, reason := decision(h.bash("s-1", "default", "npm install")); d != "" {
+		t.Errorf("the third call got %q: %s", d, reason)
+	}
+	if n := h.state().Breaches["L-npm001"]; n != 1 || h.entries()["L-npm001"].Guard.Mode != ledger.Block {
+		t.Errorf("the third call counted %d breaches; the guard is %v", n, h.entries()["L-npm001"].Guard)
+	}
+}

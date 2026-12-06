@@ -144,6 +144,16 @@ func TestGuardFromAnInstruction(t *testing.T) {
 	if got := p.learningOf(added.ID).Guard.String(); got != "block since "+today() {
 		t.Errorf("the guard is %q", got)
 	}
+	// Given another scope, it says the learning applies elsewhere, and
+	// changes nothing.
+	before := p.ledger()
+	text, isErr := p.call("guard", `{"instruction":"Never run `+"`npm publish`"+` by hand; the release job publishes.","applies_to":"commands npm pub","mode":"block"}`)
+	if !isErr || !strings.Contains(text, added.ID) || !strings.Contains(text, "commands `npm publish`") || !strings.Contains(text, "supersede") {
+		t.Errorf("guarding the line with another scope gave %q, %v", text, isErr)
+	}
+	if p.ledger() != before {
+		t.Errorf("guarding the line with another scope changed the ledger")
+	}
 }
 
 func equalEntries(a, b ledger.Entry) bool {

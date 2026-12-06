@@ -98,6 +98,14 @@ type Store struct {
 	// gitUser asks git for user.name, and now reads the clock.
 	gitUser func(context.Context) (string, error)
 	now     func() time.Time
+
+	// KeepBlocks makes End and Supersede refuse a learning whose guard is
+	// a block, with ErrBlocked, since ending it would lift the block. The
+	// tools Claude calls set it, so that no tool lifts a block; the
+	// person's end and the end conditions leave it unset. The check is
+	// part of the change, under the lock, so a block set by another
+	// session a moment before still holds.
+	KeepBlocks bool
 }
 
 // NewStore returns the store of the project whose root folder is project,
@@ -165,6 +173,9 @@ func (s *Store) End(ctx context.Context, id, reason string) error {
 	return s.change(ctx, func(l *Ledger) ([]string, error) {
 		i, err := find(l, id)
 		if err != nil {
+			return nil, err
+		}
+		if err := s.keep(l.Entries[i]); err != nil {
 			return nil, err
 		}
 		l.Entries[i].Ended = ended
@@ -257,6 +268,9 @@ func (s *Store) Supersede(ctx context.Context, old string, e Entry) (string, err
 		if err != nil {
 			return nil, err
 		}
+		if err := s.keep(l.Entries[i]); err != nil {
+			return nil, err
+		}
 		if err := s.assignID(l, &e); err != nil {
 			return nil, err
 		}
@@ -289,6 +303,14 @@ func (s *Store) SetGuard(ctx context.Context, id string, mode GuardMode) error {
 		}
 		return g, nil
 	})
+}
+
+// keep returns ErrBlocked when the store keeps blocks and e is blocked.
+func (s *Store) keep(e Entry) error {
+	if s.KeepBlocks && e.Guard.Mode == Block {
+		return fmt.Errorf("%w: %s", ErrBlocked, e.ID)
+	}
+	return nil
 }
 
 // Unblock lifts the block of the active learning id: its guard goes back

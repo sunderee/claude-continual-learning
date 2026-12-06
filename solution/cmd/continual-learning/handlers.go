@@ -36,8 +36,9 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 	en := &ender{project: project, environ: environ, folder: folder, log: log}
 	g := &guarder{project: project, environ: environ, folder: folder, d: d}
 	h.SessionStart = func(ctx context.Context, e *hook.SessionStart) (hook.Answer, error) {
-		// Compaction and /clear take the scoped learnings given so far out
-		// of Claude's context, so they may come again.
+		// Compaction and /clear take the scoped learnings given so far, and
+		// the guards' reminders, out of Claude's context, so they may come
+		// again.
 		if e.Source == "compact" || e.Source == "clear" {
 			if err := d.forget(ctx, e.SessionID); err != nil {
 				log.Error("the learnings given in the session could not be forgotten", "err", err)
@@ -53,7 +54,7 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 		if a, err := preToolUse(protect.New(project, environ), e); err != nil || a != (hook.Answer{}) {
 			return a, err
 		}
-		reason, err := g.check(ctx, e)
+		reason, breached, err := g.check(ctx, e)
 		if err != nil {
 			log.Error("a guard could not keep what it saw", "err", err)
 		}
@@ -61,10 +62,15 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 			return hook.Deny(reason), nil
 		}
 		reason, err = d.command(ctx, e)
-		if err != nil || reason == "" {
-			return hook.Answer{}, err
+		if err == nil && reason != "" {
+			return hook.Deny(reason), nil
 		}
-		return hook.Deny(reason), nil
+		// The call goes ahead, so it breaks the rules it repeats; one the
+		// stop before a command denied breaks nothing.
+		if len(breached) > 0 {
+			err = errors.Join(err, g.breach(ctx, breached))
+		}
+		return hook.Answer{}, err
 	}
 	h.UserPromptSubmit = func(ctx context.Context, e *hook.UserPromptSubmit) (hook.Answer, error) {
 		ended, endErr := en.tell(ctx, e.SessionID)

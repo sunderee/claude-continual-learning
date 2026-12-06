@@ -79,8 +79,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, environ []str
 			return 1
 		}
 		return 0
-	case "list", "show", "end", "unblock", "doctor":
-		return runPerson(args, stdout, stderr, environ)
 	case "help", "-h", "--help":
 		if _, err := fmt.Fprint(stdout, usage); err != nil {
 			fmt.Fprintf(stderr, "continual-learning: %v\n", err)
@@ -88,6 +86,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, environ []str
 		}
 		return 0
 	default:
+		if cli.Is(command) {
+			return runPerson(args, stdout, stderr, environ)
+		}
 		// %q keeps escape sequences and newlines in the name from reaching the terminal raw.
 		fmt.Fprintf(stderr, "continual-learning: unknown command %q\n\n%s", command, usage)
 		return 2

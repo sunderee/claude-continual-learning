@@ -13,9 +13,12 @@ import (
 
 // TestMain gives the check of end conditions a minute for git, so that a
 // test of what it answers does not fail on a busy machine; the tests of
-// the budget take until's own back, with realBudget.
+// the budget take until's own back, with realBudget. A guard takes a
+// repeat for a breach however soon it comes, so that a test need not
+// wait; TestGuardCallsSentTogether takes the real window.
 func TestMain(m *testing.M) {
 	checkBudget = time.Minute
+	alongside = 0
 	os.Exit(m.Run())
 }
 

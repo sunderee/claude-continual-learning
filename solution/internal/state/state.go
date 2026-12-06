@@ -109,6 +109,8 @@ var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 type Session struct {
 	// Reminded holds the ids of the rules whose guard reminder was given.
 	Reminded []string `json:"reminded,omitempty"`
+	// RemindedAt is when the last of them was given.
+	RemindedAt time.Time `json:"reminded_at,omitzero"`
 	// Delivered holds the ids of the learnings already given to Claude.
 	Delivered []string `json:"delivered,omitempty"`
 	// Cue is set when a prompt had cues of a decision or a correction.
