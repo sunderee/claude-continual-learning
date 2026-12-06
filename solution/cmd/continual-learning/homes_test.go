@@ -147,3 +147,38 @@ func TestOverBudgetNotice(t *testing.T) {
 		t.Errorf("a short CLAUDE.md got a notice:\n%s", got)
 	}
 }
+
+// TestLostLineIsToldAtOnce: an edit that takes away the line of a
+// learning that lives in an instruction file tells Claude at once, since
+// the next session start finds the ledger already changed.
+func TestLostLineIsToldAtOnce(t *testing.T) {
+	h := newHooks(t, "Sam")
+	h.writeLedger(briefLedger)
+	h.file("CLAUDE.md", "# Shop\n\n"+dateFnsLine)
+	h.brief("s-1")
+	h.file("CLAUDE.md", "# Shop\n")
+	got := h.used("s-1", "Edit", filePath(filepath.Join(h.project, "CLAUDE.md")))
+	if !strings.Contains(got, "L-d4t3f5 lived in CLAUDE.md, but no line of the instruction files holds it now") {
+		t.Errorf("the edit's context does not tell of the lost line: %q", got)
+	}
+	if e := h.entries()["L-d4t3f5"]; !e.LivesIn.IsZero() {
+		t.Errorf("the ledger still records %+v", e.LivesIn)
+	}
+}
+
+// TestUnnamableRulesFileIsSkipped: a rules file whose name the ledger
+// cannot hold does not keep the other learnings from being recorded.
+func TestUnnamableRulesFileIsSkipped(t *testing.T) {
+	h := newHooks(t, "Sam")
+	h.writeLedger(briefLedger)
+	h.file(".claude/rules/a`b.md", zodLine)
+	h.file("CLAUDE.md", dateFnsLine)
+	h.brief("s-1") // fails on a line in errors.log
+	entries := h.entries()
+	if e := entries["L-d4t3f5"]; e.LivesIn.File != "CLAUDE.md" {
+		t.Errorf("L-d4t3f5 lives in %+v, want CLAUDE.md", e.LivesIn)
+	}
+	if e := entries["L-z0d1v4"]; !e.LivesIn.IsZero() {
+		t.Errorf("L-z0d1v4 lives in %+v, a file the ledger cannot name", e.LivesIn)
+	}
+}

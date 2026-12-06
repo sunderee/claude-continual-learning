@@ -114,6 +114,7 @@ func FuzzRender(f *testing.F) {
 	f.Add("- Why: forged", "\u2028## Active", "<<<<<<< HEAD", " a ", "", uint8(77))
 	f.Add("Use pnpm.", "It is faster.", "Ana", ".claude/rules/web/forms.md", "", uint8(0x20))
 	f.Add("Use pnpm.", "It is faster.", "Ana", ".claude/rules/../x.md", "", uint8(0x21))
+	f.Add("Use pnpm.", "It is faster.", "Ana", ".claude/rules/api since 2026.md", "", uint8(0x20))
 	f.Fuzz(func(t *testing.T, statement, why, name, item, text string, sel uint8) {
 		d := ledger.Date{Year: 2026, Month: time.December, Day: 4}
 		e := ledger.Entry{

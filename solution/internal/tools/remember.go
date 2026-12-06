@@ -157,9 +157,9 @@ func canonicalKey(key string) string {
 
 // resolveSupersedes reads the supersedes argument: the id of a learning,
 // returned as it is, or a line of an instruction file as file:line. A
-// line that holds an active learning of l stands for that learning, by
-// its id; any other line is returned as the line the new learning
-// replaces.
+// line that holds an active learning of l, as instr.Held finds it, stands
+// for that learning, by its id; any other line is returned as the line
+// the new learning replaces.
 func resolveSupersedes(arg string, lines []stale.Line, l *ledger.Ledger) (string, *stale.Line, error) {
 	file, n, ok := instr.ParseLineKey(arg)
 	if !ok {
@@ -172,12 +172,8 @@ func resolveSupersedes(arg string, lines []stale.Line, l *ledger.Ledger) (string
 			"Give the id of a learning, or a line as file:line, as the candidates name them", n, file)
 	}
 	line := lines[i]
-	if l != nil {
-		for _, id := range ledger.IDsIn(line.Text) {
-			if j := slices.IndexFunc(l.Entries, func(e ledger.Entry) bool { return e.ID == id && e.Ended.IsZero() }); j >= 0 {
-				return id, nil, nil
-			}
-		}
+	if id := instr.Held(l, lines)[instr.LineKey(line)]; id != "" {
+		return id, nil, nil
 	}
 	return "", &line, nil
 }

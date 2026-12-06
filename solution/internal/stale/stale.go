@@ -385,7 +385,7 @@ func (p *Project) FindLine(text string) (Line, bool) {
 		return Line{}, false
 	}
 	for name, data := range p.instructions() {
-		for n, line := range proseLines(data) {
+		for n, line := range proseLines(name, data) {
 			if t := prose(line); strings.EqualFold(t, want) {
 				return Line{File: name, Number: n, Text: t}, true
 			}
@@ -400,7 +400,7 @@ func (p *Project) FindLine(text string) (Line, bool) {
 func (p *Project) Lines() iter.Seq[Line] {
 	return func(yield func(Line) bool) {
 		for name, data := range p.instructions() {
-			for n, line := range proseLines(data) {
+			for n, line := range proseLines(name, data) {
 				if t := prose(line); t != "" && !yield(Line{File: name, Number: n, Text: t}) {
 					return
 				}
@@ -418,12 +418,16 @@ func prose(line string) string {
 	return listMarker.ReplaceAllString(line, "")
 }
 
-// proseLines yields the lines of data that are outside fenced code and
-// outside the frontmatter a file may start with, with their numbers.
-func proseLines(data []byte) iter.Seq2[int, string] {
+// proseLines yields the lines of data, the file name, that are outside
+// fenced code and, in a file under .claude/rules, outside the frontmatter
+// it may start with, with their numbers.
+func proseLines(name string, data []byte) iter.Seq2[int, string] {
 	return func(yield func(int, string) bool) {
 		fence := ""
-		front := frontmatter(data)
+		front := 0
+		if strings.HasPrefix(name, ".claude/rules/") {
+			front = frontmatter(data)
+		}
 		sc := bufio.NewScanner(bytes.NewReader(data))
 		sc.Buffer(nil, maxFile+1)
 		for n := 1; sc.Scan(); n++ {
@@ -494,7 +498,7 @@ type checked struct {
 // scan returns the findings of one instruction file.
 func (p *Project) scan(name string, data []byte, seen map[string]checked) []Finding {
 	var out []Finding
-	for n, line := range proseLines(data) {
+	for n, line := range proseLines(name, data) {
 		for _, ref := range spans(line) {
 			c, ok := seen[ref]
 			if !ok {

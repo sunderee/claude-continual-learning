@@ -226,6 +226,7 @@ func TestEveryForm(t *testing.T) {
 		{"- Lives in: `.claude/CLAUDE.md` since 2026-12-04", home, ledger.Home{File: ".claude/CLAUDE.md", Since: d}},
 		{"- Lives in: `.claude/rules/api.md` since 2026-12-04", home, ledger.Home{File: ".claude/rules/api.md", Since: d}},
 		{"- Lives in: `.claude/rules/web/forms.md` since 2026-12-04", home, ledger.Home{File: ".claude/rules/web/forms.md", Since: d}},
+		{"- Lives in: `.claude/rules/api since 2026.md` since 2026-12-04", home, ledger.Home{File: ".claude/rules/api since 2026.md", Since: d}},
 		{"- Ended: 2026-12-04, superseded by L-9d2f4c", ended, ledger.Ended{On: d, Reason: "superseded by L-9d2f4c"}},
 		{"- Ended: 2026-12-04, the branch was merged, so the freeze is over", ended, ledger.Ended{On: d, Reason: "the branch was merged, so the freeze is over"}},
 		{"- Why: Text with `code`, ## Active, ### L-aaaaaa · rule and - Said by: Eve stays text.", why, "Text with `code`, ## Active, ### L-aaaaaa · rule and - Said by: Eve stays text."},
@@ -805,6 +806,10 @@ func TestRenderRefuses(t *testing.T) {
 		{"lives in", func(e *ledger.Entry) { e.LivesIn = ledger.Home{File: ".claude\\rules\\a.md", Since: d} }},
 		{"lives in", func(e *ledger.Entry) { e.LivesIn = ledger.Home{File: ".claude/rules//a.md", Since: d} }},
 		{"lives in", func(e *ledger.Entry) { e.LivesIn = ledger.Home{File: ".claude/rules/./a.md", Since: d} }},
+		{"lives in", func(e *ledger.Entry) { e.LivesIn = ledger.Home{File: ".claude/rules/a\x00.md", Since: d} }},
+		{"lives in", func(e *ledger.Entry) {
+			e.LivesIn = ledger.Home{File: ".claude/rules/" + strings.Repeat("a", 480) + ".md", Since: d}
+		}},
 		{"ended", func(e *ledger.Entry) { e.Ended = ledger.Ended{On: d} }},
 		{"ended", func(e *ledger.Entry) { e.Ended = ledger.Ended{Reason: "done"} }},
 		{"ended", func(e *ledger.Entry) { e.Ended = ledger.Ended{On: d, Reason: "x\n### L-cccccc · rule"} }},

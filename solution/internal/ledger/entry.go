@@ -356,14 +356,18 @@ func (h Home) check() error {
 	case !h.Since.valid():
 		return errNotDate
 	}
-	return checkItem(h.File)
+	return checkLength(h.String())
 }
 
 // IsInstructionFile reports whether name, a path relative to the
 // project's root written with /, is an instruction file a learning can
 // live in: CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md, or a .md file
-// under .claude/rules/.
+// under .claude/rules/ whose name the ledger can hold, as an item in
+// backticks.
 func IsInstructionFile(name string) bool {
+	if checkItem(name) != nil {
+		return false
+	}
 	switch name {
 	case "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md":
 		return true

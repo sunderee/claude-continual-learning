@@ -303,6 +303,9 @@ func TestFindLine(t *testing.T) {
 		".claude/rules/api.md":  "Validate bodies   with zod.\n",
 		".claude/rules/web.md":  "---\npaths:\n  - \"src/web/**\"\n---\n\n- Use the design tokens.\n---\nlast",
 		".claude/rules/open.md": "---\nnot closed\n",
+		// Only a rules file has frontmatter: CLAUDE.local.md opens with a
+		// rule.
+		"CLAUDE.local.md": "---\n- Never run `make deploy`.\n---\n",
 	})
 	p, err := stale.Open(dir)
 	if err != nil {
@@ -338,6 +341,9 @@ func TestFindLine(t *testing.T) {
 		{File: ".claude/rules/web.md", Number: 6, Text: "Use the design tokens."},
 		{File: ".claude/rules/web.md", Number: 7, Text: "---"},
 		{File: ".claude/rules/web.md", Number: 8, Text: "last"},
+		{File: "CLAUDE.local.md", Number: 1, Text: "---"},
+		{File: "CLAUDE.local.md", Number: 2, Text: "Never run `make deploy`."},
+		{File: "CLAUDE.local.md", Number: 3, Text: "---"},
 		{File: "CLAUDE.md", Number: 1, Text: "# Shop"},
 		{File: "CLAUDE.md", Number: 3, Text: "Never run `npm publish` by hand."},
 		{File: "CLAUDE.md", Number: 4, Text: "Use pnpm."},
@@ -350,6 +356,7 @@ func TestFindLine(t *testing.T) {
 		{Name: ".claude/rules/api.md", Lines: 1},
 		{Name: ".claude/rules/open.md", Lines: 2},
 		{Name: ".claude/rules/web.md", Lines: 8},
+		{Name: "CLAUDE.local.md", Lines: 3},
 		{Name: "CLAUDE.md", Lines: 8},
 	}
 	if got := p.Files(); !slices.Equal(got, files) {

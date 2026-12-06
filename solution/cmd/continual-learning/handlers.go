@@ -58,7 +58,8 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 		if synced {
 			homes = found.Lines
 		}
-		return hook.AddContext(sessionBrief(ctx, project, environ, append(out.notices(), found.Notices...), homes)), nil
+		notices := slices.Concat(out.notices(), found.Lost, found.Notices)
+		return hook.AddContext(sessionBrief(ctx, project, environ, notices, homes)), nil
 	}
 	h.PreToolUse = func(ctx context.Context, e *hook.PreToolUse) (hook.Answer, error) {
 		if a, err := preToolUse(protect.New(project, environ), e); err != nil || a != (hook.Answer{}) {
@@ -90,7 +91,8 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 	}
 	h.PostToolUse = func(ctx context.Context, e *hook.PostToolUse) (hook.Answer, error) {
 		learnings, err := d.file(ctx, e)
-		return addContext(log, errors.Join(err, c.toolUsed(ctx, e), l.succeeded(ctx, e), d.moved(ctx, e)), learnings)
+		lost, movedErr := d.moved(ctx, e)
+		return addContext(log, errors.Join(err, c.toolUsed(ctx, e), l.succeeded(ctx, e), movedErr), learnings, lost)
 	}
 	h.PostToolUseFailure = func(ctx context.Context, e *hook.PostToolUseFailure) (hook.Answer, error) {
 		return hook.Answer{}, l.failed(ctx, e)

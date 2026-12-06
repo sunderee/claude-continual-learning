@@ -538,9 +538,10 @@ func parseList(s string) ([]string, error) {
 }
 
 // parseHome reads the value of a Lives in field, such as
-// `CLAUDE.md` since 2026-12-06.
+// `CLAUDE.md` since 2026-12-06. The date follows the last " since ",
+// since a file's name may hold the words too.
 func parseHome(v string) (Home, error) {
-	items, rest, ok := strings.Cut(v, " since ")
+	items, rest, ok := strings.CutLast(v, " since ")
 	if !ok {
 		return Home{}, errHome
 	}

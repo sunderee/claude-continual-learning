@@ -38,17 +38,18 @@ func TestMovable(t *testing.T) {
 
 func TestHomeOf(t *testing.T) {
 	for items, want := range map[string]string{
-		"":                "CLAUDE.md",
-		"src/api/**":      ".claude/rules/src-api.md",
-		"src/API/":        ".claude/rules/src-api.md",
-		"src/db/*.sql":    ".claude/rules/src-db-sql.md",
-		"**/*.test.ts":    ".claude/rules/test-ts.md",
-		"**/*.go":         ".claude/rules/go.md",
-		"**/*":            ".claude/rules/l-home01.md",
-		"docs/README.md":  ".claude/rules/docs-readme-md.md",
-		"web/[ab]/x":      ".claude/rules/web-ab-x.md",
-		"src/my app/**":   ".claude/rules/src-my-app.md",
-		"src/../../etc/x": ".claude/rules/src-etc-x.md",
+		"":                        "CLAUDE.md",
+		"src/api/**":              ".claude/rules/src-api.md",
+		"src/API/":                ".claude/rules/src-api.md",
+		"src/db/*.sql":            ".claude/rules/src-db-sql.md",
+		"**/*.test.ts":            ".claude/rules/test-ts.md",
+		"**/*.go":                 ".claude/rules/go.md",
+		"**/*":                    ".claude/rules/l-home01.md",
+		"docs/README.md":          ".claude/rules/docs-readme-md.md",
+		"web/[ab]/x":              ".claude/rules/web-ab-x.md",
+		"src/my app/**":           ".claude/rules/src-my-app.md",
+		"src/../../etc/x":         ".claude/rules/src-etc-x.md",
+		strings.Repeat("ab/", 40): ".claude/rules/" + strings.TrimSuffix(strings.Repeat("ab-", 20), "-") + ".md",
 	} {
 		sc := everywhere
 		if items != "" {
@@ -114,6 +115,17 @@ func TestHomes(t *testing.T) {
 	}
 	if len(leftovers) != 1 || leftovers[0].Entry.ID != "L-gone01" || leftovers[0].Line != lines[3] {
 		t.Errorf("leftovers = %+v, want L-gone01 on CLAUDE.md line 6", leftovers)
+	}
+	// A line that says a statement is a home only in a file that loads
+	// wherever the learning applies: a root file, or for a learning scoped
+	// to paths the rules file HomeOf names.
+	other := []stale.Line{
+		{File: ".claude/rules/web.md", Number: 2, Text: "Indent Go files with tabs."},
+		{File: ".claude/rules/web.md", Number: 3, Text: "Validate request bodies with zod."},
+		{File: ".claude/rules/src-api.md", Number: 8, Text: "Keep the changelog up to date."},
+	}
+	if homes, _ := instr.Homes(l, other); len(homes) != 0 {
+		t.Errorf("Homes in files that do not load where the learnings apply = %v", homes)
 	}
 	if homes, leftovers := instr.Homes(nil, lines); len(homes) != 0 || leftovers != nil {
 		t.Errorf("Homes with no ledger = %v, %v", homes, leftovers)

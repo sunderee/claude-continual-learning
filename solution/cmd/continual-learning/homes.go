@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/hook"
 	"github.com/sunderee/claude-continual-learning/solution/internal/instr"
@@ -18,8 +20,11 @@ type homesFound struct {
 	// learning, by its id: docs/technical-spec.md, "Scope and delivery".
 	// A learning there reaches Claude through Claude Code alone.
 	Lines map[string]stale.Line
-	// Notices are for the session-start brief: lines that are gone, lines
-	// of learnings that have ended, and a root file over its budget.
+	// Lost are notices of the learnings whose lines are gone, which the
+	// plugin gives again from now on.
+	Lost []string
+	// Notices are the other notices for the session-start brief: lines of
+	// learnings that have ended, and a root file over its budget.
 	Notices []string
 }
 
@@ -56,7 +61,7 @@ func syncHomes(ctx context.Context, project string, environ []string) (found hom
 			changes[e.ID] = line.File
 		case !there && !e.LivesIn.IsZero():
 			changes[e.ID] = ""
-			found.Notices = append(found.Notices, fmt.Sprintf("%s lived in %s, but no line of the instruction files holds it now, so the plugin gives it again. "+
+			found.Lost = append(found.Lost, fmt.Sprintf("%s lived in %s, but no line of the instruction files holds it now, so the plugin gives it again. "+
 				"If its line was removed because it no longer applies, propose to the person to end it: %s", e.ID, e.LivesIn.File, e.Statement))
 		}
 	}
@@ -66,6 +71,9 @@ func syncHomes(ctx context.Context, project string, environ []string) (found hom
 	if n := instr.LengthNotice(instr.Length(p.Files(), lines)); n != "" {
 		found.Notices = append(found.Notices, n)
 	}
+	// A file the ledger cannot name, such as a rules file with a backtick
+	// in its name, is left out, so that it does not refuse the rest.
+	maps.DeleteFunc(changes, func(_, file string) bool { return file != "" && !ledger.IsInstructionFile(file) })
 	if len(changes) > 0 && !partial {
 		_, err = store.SetHomes(ctx, changes)
 	}
@@ -98,12 +106,14 @@ func (d *deliverer) instructionEdit(e *hook.PostToolUse) bool {
 
 // moved records where learnings live after Claude changed an instruction
 // file, so that one it just moved there is not given by the plugin too.
-func (d *deliverer) moved(ctx context.Context, e *hook.PostToolUse) error {
+// It returns the notices of learnings whose lines the change took away,
+// for Claude at once: the next session start no longer sees them.
+func (d *deliverer) moved(ctx context.Context, e *hook.PostToolUse) (string, error) {
 	if !d.instructionEdit(e) {
-		return nil
+		return "", nil
 	}
-	_, _, err := syncHomes(ctx, d.project, d.environ)
-	return err
+	found, _, err := syncHomes(ctx, d.project, d.environ)
+	return strings.Join(found.Lost, "\n"), err
 }
 
 // livesElsewhere applies found to l, so that the brief leaves out what the

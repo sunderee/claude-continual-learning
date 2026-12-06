@@ -390,3 +390,32 @@ func TestAuditTool(t *testing.T) {
 		t.Errorf("the audit of a partly readable ledger:\n%s", text)
 	}
 }
+
+// TestRememberSupersedesAStatementLine: a line that says a learning's
+// statement, without its id, is that learning: it is no candidate of its
+// own, and superseding the line supersedes the learning.
+func TestRememberSupersedesAStatementLine(t *testing.T) {
+	for _, by := range []string{"id", "line"} {
+		t.Run(by, func(t *testing.T) {
+			p := newProject(t)
+			old := p.mustRemember("Use date-fns for dates and times.", "")
+			p.writeFile("CLAUDE.md", "# Shop\n\n- Use date-fns for dates and times.\n")
+			key := old
+			if by == "line" {
+				key = "CLAUDE.md:3"
+			}
+			text, isErr := p.remember("Use date-fns for dates, times and durations.", `"supersedes":"`+key+`"`)
+			if isErr {
+				t.Fatalf("superseding by %s: %s", by, text)
+			}
+			if !strings.Contains(text, "in place of "+old) || !strings.Contains(text, "replace that line") {
+				t.Errorf("the result does not supersede %s and replace its line:\n%s", old, text)
+			}
+			for _, e := range p.entries() {
+				if e.ID == old && e.Ended.IsZero() {
+					t.Errorf("%s is still active next to what replaced it", old)
+				}
+			}
+		})
+	}
+}

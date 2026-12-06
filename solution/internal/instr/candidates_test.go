@@ -48,7 +48,7 @@ func TestCloseTo(t *testing.T) {
 	}}
 	lines := []stale.Line{
 		{File: "CLAUDE.md", Number: 1, Text: "# Dates with moment.js"},              // a heading
-		{File: "CLAUDE.md", Number: 3, Text: "Use moment.js for dates."},            // the same
+		{File: "CLAUDE.md", Number: 3, Text: "Use moment.js for every date."},       // the same, in other words
 		{File: "CLAUDE.md", Number: 4, Text: "Dates use moment.js (L-dates1)."},     // a learning that lives here
 		{File: "CLAUDE.md", Number: 5, Text: "Dates use moment.js (L-ended1)."},     // an ended learning's id: a line of its own
 		{File: "CLAUDE.md", Number: 6, Text: "Keep the changelog in CHANGELOG.md."}, // another subject
@@ -60,6 +60,20 @@ func TestCloseTo(t *testing.T) {
 	want := []string{"CLAUDE.md:3", "L-dates1", "CLAUDE.md:5", ".claude/rules/api.md:2"}
 	if !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
 		t.Errorf("CloseTo = %v, want %v in some order", got, want)
+	}
+
+	// A line that says an active learning's statement, without its id, is
+	// that learning, and no line of its own.
+	stated := append(slices.Clone(lines), stale.Line{File: "CLAUDE.md", Number: 9, Text: "use moment.js for ALL dates."})
+	if got := keys(instr.CloseTo(newRule, l, stated, never)); slices.Contains(got, "CLAUDE.md:9") {
+		t.Errorf("a line that says L-dates1's statement is a candidate of its own: %v", got)
+	}
+	// In a rules file, which loads only for its paths, such a line is not
+	// where a learning that applies everywhere lives: it is a line of its
+	// own.
+	elsewhere := []stale.Line{{File: ".claude/rules/web.md", Number: 4, Text: "Use moment.js for all dates."}}
+	if got := keys(instr.CloseTo(newRule, l, elsewhere, never)); !slices.Contains(got, ".claude/rules/web.md:4") {
+		t.Errorf("a rules file's line that says L-dates1's statement is no candidate: %v", got)
 	}
 
 	// Skipped keys are left out.
@@ -160,19 +174,19 @@ func TestLineKeys(t *testing.T) {
 
 func TestDescribe(t *testing.T) {
 	l := &ledger.Ledger{Entries: []ledger.Entry{learning("L-dates1", "Use moment.js for dates.", api)}}
-	lines := []stale.Line{{File: "CLAUDE.md", Number: 3, Text: "Use moment.js for dates."}}
+	lines := []stale.Line{{File: "CLAUDE.md", Number: 3, Text: "Use moment.js for every date."}}
 	got := instr.CloseTo(learning("", "Use date-fns for dates, not moment.js.", api), l, lines, never)
 	var texts []string
 	for _, c := range got {
 		texts = append(texts, c.Describe())
-		if c.Text() != "Use moment.js for dates." {
-			t.Errorf("Text of %s = %q", c.Key, c.Text())
+		if want := map[string]string{"L-dates1": "Use moment.js for dates.", "CLAUDE.md:3": "Use moment.js for every date."}[c.Key]; c.Text() != want {
+			t.Errorf("Text of %s = %q, want %q", c.Key, c.Text(), want)
 		}
 	}
 	all := strings.Join(texts, "\n")
 	for _, want := range []string{
 		"L-dates1, a rule that applies to paths `src/api/**`: Use moment.js for dates.",
-		"CLAUDE.md:3, a line of CLAUDE.md: Use moment.js for dates.",
+		"CLAUDE.md:3, a line of CLAUDE.md: Use moment.js for every date.",
 	} {
 		if !strings.Contains(all, want) {
 			t.Errorf("the candidates read:\n%s\nwant a line %q", all, want)

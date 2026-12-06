@@ -54,21 +54,19 @@ func ParseLineKey(key string) (file string, number int, ok bool) {
 // CloseTo returns what says much the same as e, a new learning, most
 // alike first, MaxCandidates at most: the active learnings of l with the
 // same scope, and, for a learning that applies everywhere or to paths,
-// which an instruction file can hold, the lines. A line that names an
-// active learning by its id is that learning, and is not a line of its
-// own; nor is a heading. skip leaves out a candidate by its key, such as
-// one Claude has said is distinct, or the one e replaces.
+// which an instruction file can hold, the lines. A line that holds an
+// active learning, as Held finds it, is that learning, and is not a line
+// of its own; nor is a heading. skip leaves out a candidate by its key,
+// such as one Claude has said is distinct, or the one e replaces.
 func CloseTo(e ledger.Entry, l *ledger.Ledger, lines []stale.Line, skip func(key string) bool) []Candidate {
 	words := Words(e.Statement)
 	var out []Candidate
-	activeIDs := map[string]bool{}
 	if l != nil {
 		for i := range l.Entries {
 			o := &l.Entries[i]
 			if !o.Ended.IsZero() {
 				continue
 			}
-			activeIDs[o.ID] = true
 			if o.ID == e.ID || skip(o.ID) || !SameScope(o.AppliesTo, e.AppliesTo) {
 				continue
 			}
@@ -78,8 +76,9 @@ func CloseTo(e ledger.Entry, l *ledger.Ledger, lines []stale.Line, skip func(key
 		}
 	}
 	if k := e.AppliesTo.Kind; k == ledger.Everywhere || k == ledger.Paths {
+		held := Held(l, lines)
 		for _, line := range lines {
-			if strings.HasPrefix(line.Text, "#") || slices.ContainsFunc(ledger.IDsIn(line.Text), func(id string) bool { return activeIDs[id] }) || skip(LineKey(line)) {
+			if strings.HasPrefix(line.Text, "#") || held[LineKey(line)] != "" || skip(LineKey(line)) {
 				continue
 			}
 			if w := Words(line.Text); Close(words, w) {

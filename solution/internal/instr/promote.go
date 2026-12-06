@@ -37,11 +37,18 @@ func HomeOf(e ledger.Entry) string {
 		}
 	}
 	name := strings.Join(parts, "-")
+	if len(name) > maxName {
+		name = strings.TrimRight(name[:maxName], "-")
+	}
 	if name == "" {
 		name = strings.ToLower(e.ID)
 	}
 	return ".claude/rules/" + name + ".md"
 }
+
+// maxName is the most characters of a rules file's name before .md; the
+// characters slug keeps are each one byte.
+const maxName = 60
 
 // slug returns s in lower case with each run of characters other than
 // letters and digits made one -, and none at either end.
@@ -107,8 +114,9 @@ type Leftover struct {
 
 // Homes returns, by id, the line of an instruction file that holds each
 // active learning of l that one holds: the first line that names its id,
-// or else one that says its statement, letter case and spacing aside. It
-// also returns the lines that name an ended learning and no active one.
+// or else one that says its statement, letter case and spacing aside, in
+// a file Claude Code loads wherever the learning applies. It also returns
+// the lines that name an ended learning and no active one.
 func Homes(l *ledger.Ledger, lines []stale.Line) (map[string]stale.Line, []Leftover) {
 	homes := map[string]stale.Line{}
 	if l == nil {
@@ -119,12 +127,10 @@ func Homes(l *ledger.Ledger, lines []stale.Line) (map[string]stale.Line, []Lefto
 		byID[l.Entries[i].ID] = &l.Entries[i]
 	}
 	var leftovers []Leftover
-	said := map[string]stale.Line{} // by what the line says, as key gives it
+	said := map[string][]stale.Line{} // by what the line says, as key gives it
 	for _, line := range lines {
 		if k := key(line.Text); k != "" {
-			if _, ok := said[k]; !ok {
-				said[k] = line
-			}
+			said[k] = append(said[k], line)
 		}
 		if !strings.Contains(line.Text, "L-") {
 			continue
@@ -154,11 +160,61 @@ func Homes(l *ledger.Ledger, lines []stale.Line) (map[string]stale.Line, []Lefto
 		if _, ok := homes[e.ID]; ok || !e.Ended.IsZero() {
 			continue
 		}
-		if line, ok := said[key(e.Statement)]; ok {
-			homes[e.ID] = line
+		for _, line := range said[key(e.Statement)] {
+			if loadsFor(e, line.File) {
+				homes[e.ID] = line
+				break
+			}
 		}
 	}
 	return homes, leftovers
+}
+
+// loadsFor reports whether Claude Code loads file wherever e applies: a
+// root instruction file loads in every session, and of the files under
+// .claude/rules/, which load for their paths alone, only the one HomeOf
+// names for a learning scoped to paths is taken to.
+func loadsFor(e ledger.Entry, file string) bool {
+	return slices.Contains(rootFiles, file) || e.AppliesTo.Kind == ledger.Paths && file == HomeOf(e)
+}
+
+// Held returns, by key as LineKey gives it, the active learning of l that
+// each line of an instruction file holds: a line that names it by its id,
+// or one that says its statement in a file that loads wherever it
+// applies, as Homes finds them. Such a line is that learning, not a line
+// of its own.
+func Held(l *ledger.Ledger, lines []stale.Line) map[string]string {
+	held := map[string]string{}
+	if l == nil {
+		return held
+	}
+	active := map[string]*ledger.Entry{}
+	stated := map[string][]*ledger.Entry{}
+	for i := range l.Entries {
+		if e := &l.Entries[i]; e.Ended.IsZero() {
+			active[e.ID] = e
+			stated[key(e.Statement)] = append(stated[key(e.Statement)], e)
+		}
+	}
+	for _, line := range lines {
+		k := LineKey(line)
+		for _, id := range ledger.IDsIn(line.Text) {
+			if active[id] != nil {
+				held[k] = id
+				break
+			}
+		}
+		if held[k] != "" {
+			continue
+		}
+		for _, e := range stated[key(line.Text)] {
+			if loadsFor(*e, line.File) {
+				held[k] = e.ID
+				break
+			}
+		}
+	}
+	return held
 }
 
 // key returns what s says, for comparing a line with a statement: in lower
