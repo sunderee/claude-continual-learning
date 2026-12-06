@@ -126,7 +126,7 @@ func TestFileTools(t *testing.T) {
 	cyrillicE := string(rune(0x415))
 	tests := []struct {
 		path string
-		cwd  string // below the project; "." for the project itself
+		cwd  string // below the project; "." for the project itself, "" for none, "rel:x" for x as given
 		want string
 	}{
 		{"{p}/LEARNINGS.md", ".", ledger},
@@ -144,6 +144,7 @@ func TestFileTools(t *testing.T) {
 		{"Learnings.MD", ".", ledger},
 		{"{p}/LEARNINGS.MD", ".", ledger},
 		{"LEARNINGS.md", "", ledger},
+		{"LEARNINGS.md", "rel:sub", ledger}, // a relative cwd counts as none
 		{".claude/continual-learning/state.json", ".", state},
 		{".claude/continual-learning/errors.log", ".", state},
 		{".claude/continual-learning/sessions/s1.json", ".", state},
@@ -180,6 +181,9 @@ func TestFileTools(t *testing.T) {
 			cwd := filepath.Join(project, tt.cwd)
 			if tt.cwd == "" {
 				cwd = ""
+			}
+			if rel, ok := strings.CutPrefix(tt.cwd, "rel:"); ok {
+				cwd = rel
 			}
 			reason := check(t, c, tool.name, input(t, tool.input(path, "b")), cwd)
 			if got := kind(t, reason); got != tt.want {

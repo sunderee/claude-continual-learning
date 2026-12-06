@@ -110,6 +110,19 @@ func TestShell(t *testing.T) {
 		{"tar -cf LEARNINGS.md src.md", ".", ledger},
 		{"./scripts/fix.sh LEARNINGS.md", ".", ledger},
 		{"python3 -m json.tool .claude/continual-learning/state.json", ".", state},
+		{"mytool -out=LEARNINGS.md", ".", ledger},
+		{"printf 'a\\n' | uniq - LEARNINGS.md", ".", ledger},
+		{"sort --output LEARNINGS.md notes.md", ".", ledger},
+		{"sort -oLEARNINGS.md notes.md", ".", ledger},
+		{"gawk --include=inplace '{print}' LEARNINGS.md", ".", ledger},
+		{"ln -sf sub/LEARNINGS.md", ".", ledger},
+		{"cp sub/LEARNINGS.md ~/{base}/", ".", ledger},
+		{"cp sub/LEARNINGS.md ../{base}*/", ".", ledger},
+		// A source named at run time whose last name is known.
+		{"cp \"$B/LEARNINGS.md\" .", ".", ledger},
+		{"cp {a,b}/LEARNINGS.md .", ".", ledger},
+		{"mv $(mktemp -d)/LEARNINGS.md ./", ".", ledger},
+		{"cp \"$B\"/LEARN* .", ".", ledger},
 
 		// Removing or replacing a folder that holds them.
 		{"rm -rf .claude", ".", ledger},
@@ -120,6 +133,7 @@ func TestShell(t *testing.T) {
 		{"rm -rf ~", ".", ledger},
 		{"rm -rf /", ".", ledger},
 		{"rm *.md", ".", ledger},
+		{"rm -f sub/../LEARN*.md", ".", ledger},
 		{"rm -rf *", ".", ledger},
 		{"rm -rf .claude/*", ".", state},
 		{"rm -rf .claude/continual-learning/*", ".", state},
@@ -143,6 +157,7 @@ func TestShell(t *testing.T) {
 		{"git mv LEARNINGS.md docs/", ".", ledger},
 		{"git mv notes.md LEARNINGS.md", ".", ledger},
 		{"git clean -fdx", ".", ledger},
+		{"git clean -f", ".", ledger},
 		{"git clean -fd .claude", ".", ledger},
 		{"git -C sub checkout ../LEARNINGS.md", ".", ledger},
 		{"git -C .. checkout LEARNINGS.md", "sub", ledger},
@@ -159,6 +174,7 @@ func TestShell(t *testing.T) {
 		{"cd sub | echo x > LEARNINGS.md", ".", ledger},
 		{"cd sub; cd - ; rm LEARNINGS.md", ".", ledger},
 		{"cd $D && rm LEARNINGS.md", ".", ledger},
+		{"cd ..; cd $D; rm LEARNINGS.md", "sub", ledger},
 		{"cd && rm {base}/LEARNINGS.md", ".", ledger},
 		{"cd ~ && rm {base}/LEARNINGS.md", ".", ledger},
 		{"sudo cd sub; rm LEARNINGS.md", ".", ledger},
@@ -238,6 +254,13 @@ func TestShell(t *testing.T) {
 		{"git restore --staged LEARNINGS.md", ".", none},
 		{"git reset HEAD LEARNINGS.md", ".", none},
 		{"git clean -n", ".", none},
+		{"dd of=LEARN*.md </dev/null", ".", none}, // the shell does not expand a glob after =
+		{"sed -i -f LEARNINGS.md notes.md", ".", none},
+		{"sed -n p -- -i LEARNINGS.md", ".", none},
+		{"sed -es/i/x/ LEARNINGS.md", ".", none},
+		{"find . -name x -exec echo -fprint LEARNINGS.md \\;", ".", none},
+		{"cp \"$B/notes.md\" .", ".", none},
+		{"cp a/$x .", ".", none},
 		{"git clean -fd sub", ".", none},
 		{"git -C sub checkout .", ".", none},
 		{"echo x > sub/LEARNINGS.md", ".", none},
@@ -295,9 +318,59 @@ func TestShellCommandsNotCaught(t *testing.T) {
 		"awk '{print > \"LEARNINGS.md\"}' notes.md",
 		"git stash",
 		"git reset --hard",
+		"rm \"$d/../LEARNINGS.md\"",
 	} {
 		if reason := check(t, c, "Bash", input(t, bash(t, command)), project); reason != "" {
 			t.Errorf("%q is refused: %q", command, reason)
+		}
+	}
+}
+
+// TestShellWithoutHome: with no HOME in the environment, a ~ names a
+// folder the check does not know. A cd to it may lead back to any folder
+// the line was in, and a file below it is not compared.
+func TestShellWithoutHome(t *testing.T) {
+	project := newProject(t)
+	c := protect.New(project, nil)
+	for _, tt := range []struct{ command, want string }{
+		{"cd sub; cd ~; rm LEARNINGS.md", ledger},
+		{"cd sub; cd; rm LEARNINGS.md", ledger},
+		{"rm -rf ~", none},
+		{"echo x > ~/LEARNINGS.md", none},
+	} {
+		reason := check(t, c, "Bash", input(t, bash(t, tt.command)), project)
+		if got := kind(t, reason); got != tt.want {
+			t.Errorf("%q: got %q, want %q; reason %q", tt.command, got, tt.want, reason)
+		}
+	}
+}
+
+// TestShellPatternsInAnOddFolder: a pattern is matched against the
+// project's path as it is written, even when the path holds characters a
+// pattern gives a meaning to.
+func TestShellPatternsInAnOddFolder(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), `m[1]*?\x`)
+	project := filepath.Join(parent, "p")
+	for _, name := range []string{"LEARNINGS.md", ".claude/continual-learning/state.json"} {
+		path := filepath.Join(project, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := protect.New(project, []string{"HOME=" + parent})
+	for _, tt := range []struct{ command, want string }{
+		{"rm -f LEARN*.md", ledger},
+		{"rm -f ../p/LEARN*.md", ledger},
+		{"rm -f ~/p/LEARN*.md", ledger},
+		{"rm -f .claude/continual-learning/*", state},
+		{"rm -f notes*.md", none},
+	} {
+		reason := check(t, c, "Bash", input(t, bash(t, tt.command)), project)
+		if got := kind(t, reason); got != tt.want {
+			t.Errorf("%q: got %q, want %q; reason %q", tt.command, got, tt.want, reason)
 		}
 	}
 }
@@ -346,7 +419,7 @@ var (
 		"rm -f T", "rm -rf T", "sed -i.bak s/a/b/ T", "perl -pi -e s/a/b/ T",
 		"dd of=T </dev/null 2>/dev/null", "echo $(rm -f T)", "echo `rm -f T`",
 		"find . -maxdepth 0 -exec rm -rf T ';'", "find . -maxdepth 0 -exec sed -i.bak s/a/b/ T ';'",
-		"echo ${x:-$(rm -f T)}", "echo $(( $(rm -f T; echo 1) + 1 ))", "cat <<EOF\n$(rm -f T)\nEOF",
+		"printf x | uniq - T", "echo ${x:-$(rm -f T)}", "echo $(( $(rm -f T; echo 1) + 1 ))", "cat <<EOF\n$(rm -f T)\nEOF",
 		"cat <<EOF > T\nx\nEOF", "cat > T <<'EOF'\nx\nEOF",
 	}
 	// nestedVerbs put T inside a quoted string, so they take only targets
