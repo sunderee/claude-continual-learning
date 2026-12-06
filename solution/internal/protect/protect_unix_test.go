@@ -50,6 +50,13 @@ func TestLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A ledger that is a link to a file not there yet: a write through it
+	// creates the file the project reads as its ledger.
+	danglingLedger := t.TempDir()
+	if err := os.Symlink(filepath.Join(elsewhere, "nosuch.md"), filepath.Join(danglingLedger, "LEARNINGS.md")); err != nil {
+		t.Fatal(err)
+	}
+
 	token := githubToken(t)
 	tests := []struct {
 		project, path, cwd string
@@ -71,6 +78,7 @@ func TestLinks(t *testing.T) {
 		{project, "rules-link/style.md", project, secret},
 		{fresh, "new.md", fresh, ledger},
 		{fresh, "new2.md", fresh, ledger},
+		{danglingLedger, "LEARNINGS.md", danglingLedger, ledger},
 		{elsewhere + "/project", project + "/LEARNINGS.md", project, ledger},
 		{elsewhere + "/project", "notes-link.md", project, ledger},
 

@@ -245,6 +245,32 @@ func TestMalformedInput(t *testing.T) {
 	}
 }
 
+// TestBeforeTheLedger: the ledger and the state folder are protected by
+// name before they exist, in any letter case.
+func TestBeforeTheLedger(t *testing.T) {
+	project := t.TempDir()
+	c := protect.New(project, nil)
+	for _, tt := range []struct{ path, want string }{
+		{"LEARNINGS.md", ledger},
+		{"learnings.md", ledger},
+		{".claude/continual-learning/state.json", state},
+		{".Claude/Continual-Learning/state.json", state},
+		{strings.ToUpper(project) + "/LEARNINGS.md", ledger},
+		{"notes.md", none},
+	} {
+		path := tt.path
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(project, path)
+		}
+		for _, tool := range fileTools {
+			reason := check(t, c, tool.name, input(t, tool.input(path, "b")), project)
+			if got := kind(t, reason); got != tt.want {
+				t.Errorf("%s of %s: got %q, want %q", tool.name, tt.path, got, tt.want)
+			}
+		}
+	}
+}
+
 // TestNoProject: with no project there is no ledger to protect, but an
 // instruction file still gets the secret check.
 func TestNoProject(t *testing.T) {
@@ -252,6 +278,9 @@ func TestNoProject(t *testing.T) {
 	c := protect.New("", nil)
 	if reason := check(t, c, "Edit", input(t, fileTools[0].input(filepath.Join(dir, "LEARNINGS.md"), "b")), dir); reason != "" {
 		t.Errorf("an edit of a ledger with no project: got %q, want no answer", reason)
+	}
+	if reason := check(t, protect.New("sub", nil), "Edit", input(t, fileTools[0].input("LEARNINGS.md", "b")), ""); reason != "" {
+		t.Errorf("an edit with a relative project: got %q, want no answer, as with none", reason)
 	}
 	token := githubToken(t)
 	reason := check(t, c, "Edit", input(t, fileTools[0].input(filepath.Join(dir, "CLAUDE.md"), "token: "+token)), dir)

@@ -140,6 +140,8 @@ func TestShell(t *testing.T) {
 		{"rmdir .claude", ".", ledger},
 		{"mv .claude elsewhere", ".", ledger},
 		{"mv ../{base} ../moved", ".", ledger},
+		{"rm -rf ../{base}*", ".", ledger},
+		{"rm -rf ~/*", ".", ledger},
 
 		// git.
 		{"git checkout LEARNINGS.md", ".", ledger},
@@ -394,6 +396,7 @@ func TestShellInstructionFiles(t *testing.T) {
 		{"echo " + value + " | tee -a sub/CLAUDE.md", secret},
 		{"sed -i 's/pnpm/" + token + "/' CLAUDE.md", secret},
 		{"cd sub && echo " + token + " > CLAUDE.local.md", secret},
+		{"echo " + token + " > CLAUDE.l*.md", secret},
 		{"echo 'Use pnpm.' >> CLAUDE.md", none},
 		{"echo " + token + " > notes.md", none},
 		{"cat CLAUDE.md", none},
