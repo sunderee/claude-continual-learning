@@ -31,3 +31,7 @@ func SetGitUser(s *Store, user func(context.Context) (string, error)) { s.gitUse
 
 // SetClock makes s date learnings by now instead of the program's clock.
 func SetClock(s *Store, now func() time.Time) { s.now = now }
+
+// HoldsEmail reports whether text holds an email address, as the store
+// checks each field of a change.
+var HoldsEmail = holdsEmail

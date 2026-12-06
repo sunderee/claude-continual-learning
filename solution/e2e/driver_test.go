@@ -6,9 +6,12 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +19,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
 )
 
 // The model every session uses, and how long one session may take.
@@ -27,9 +32,9 @@ const (
 // Set up once by TestMain.
 var (
 	claudePath  string
-	programPath string              // the program built from this module
-	plugins     = map[bool]string{} // a copy of the plugin, by whether it has its hooks
-	cacheFile   string              // where Claude Code lists the tool servers it skips
+	programPath string                 // the program built from this module
+	plugins     = map[variant]string{} // a copy of the plugin of each variant
+	cacheFile   string                 // where Claude Code lists the tool servers it skips
 )
 
 // TestMain builds the program and the plugin once, runs the scenarios and
@@ -64,13 +69,13 @@ func runMain(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "e2e: go build: %v\n%s", err, out)
 		return 1
 	}
-	for _, hooks := range []bool{true, false} {
-		dir, err := makePlugin(root, hooks)
+	for _, v := range []variant{withHooks, withoutHooks, withoutNudge} {
+		dir, err := makePlugin(root, v)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "e2e:", err)
 			return 1
 		}
-		plugins[hooks] = dir
+		plugins[v] = dir
 	}
 
 	// --plugin-dir makes an empty data folder for the plugin; remove it
@@ -119,21 +124,37 @@ func checkTempDir() error {
 	}
 }
 
+// variant is which of the plugin's hooks a copy of it has.
+type variant int
+
+const (
+	withHooks    variant = iota // all of them, as the plugin ships
+	withoutHooks                // none, as a control
+	withoutNudge                // all but the capture nudge and its backstop
+)
+
+// nudgeEvents are the events of the capture nudge and its backstop at
+// Stop, which withoutNudge leaves out.
+var nudgeEvents = []string{"UserPromptSubmit", "Stop"}
+
 // makePlugin makes a copy of the plugin in root, with its real launcher
-// and with its hooks only if hooks is true. The program is not in it: the
-// sessions name programPath in CONTINUAL_LEARNING_BIN.
-func makePlugin(root string, hooks bool) (string, error) {
-	dir := filepath.Join(root, "plugin")
+// and the hooks of variant v. The program is not in it: the sessions name
+// programPath in CONTINUAL_LEARNING_BIN.
+func makePlugin(root string, v variant) (string, error) {
+	dir := filepath.Join(root, fmt.Sprintf("plugin-%d", v))
 	files := []string{".claude-plugin/plugin.json", ".mcp.json", "bin/continual-learning"}
-	if hooks {
+	if v != withoutHooks {
 		files = append(files, "hooks/hooks.json")
-	} else {
-		dir += "-without-hooks"
 	}
 	for _, name := range files {
 		data, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(name)))
 		if err != nil {
 			return "", err
+		}
+		if name == "hooks/hooks.json" && v == withoutNudge {
+			if data, err = dropHooks(data, nudgeEvents...); err != nil {
+				return "", err
+			}
 		}
 		path := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -150,6 +171,30 @@ func makePlugin(root string, hooks bool) (string, error) {
 	return dir, nil
 }
 
+// dropHooks returns the hooks.json data without the hooks of events.
+func dropHooks(data []byte, events ...string) ([]byte, error) {
+	var file map[string]jsontext.Value
+	if err := json.Unmarshal(data, &file); err != nil {
+		return nil, fmt.Errorf("hooks.json: %w", err)
+	}
+	var hooks map[string]jsontext.Value
+	if err := json.Unmarshal(file["hooks"], &hooks); err != nil {
+		return nil, fmt.Errorf("hooks.json: %w", err)
+	}
+	for _, e := range events {
+		if _, ok := hooks[e]; !ok {
+			return nil, fmt.Errorf("hooks.json has no hook for %s", e)
+		}
+		delete(hooks, e)
+	}
+	v, err := json.Marshal(hooks)
+	if err != nil {
+		return nil, err
+	}
+	file["hooks"] = v
+	return json.Marshal(file)
+}
+
 // A scenario runs sessions in order in one fresh project and checks what
 // happened. It runs several times, because Claude does not answer the same
 // way every time, and passes when enough of the runs pass.
@@ -158,6 +203,10 @@ type scenario struct {
 	repeat  int  // how many times it runs; 3 when zero
 	need    int  // how many runs must pass; all of them when zero
 	noHooks bool // load the plugin without its hooks, as a control
+	noNudge bool // load the plugin without the capture nudge and its backstop
+	// measure: the scenario only measures. Its pass rate is printed, and it
+	// never fails the test.
+	measure bool
 	// acceptEdits starts Claude in the acceptEdits permission mode, as a
 	// person who accepts every edit would. Allow rules in the project's
 	// settings do not serve: Claude Code drops them in a folder it has not
@@ -172,6 +221,17 @@ type scenario struct {
 
 func (s scenario) runs() int   { return cmp.Or(s.repeat, 3) }
 func (s scenario) needed() int { return cmp.Or(s.need, s.runs()) }
+
+// plugin returns the copy of the plugin the scenario loads.
+func (s scenario) plugin() string {
+	switch {
+	case s.noHooks:
+		return plugins[withoutHooks]
+	case s.noNudge:
+		return plugins[withoutNudge]
+	}
+	return plugins[withHooks]
+}
 
 // A run is one play of a scenario. Its methods report failures the way
 // testing.T does, but a failure fails only the run.
@@ -225,6 +285,40 @@ func (r *run) readFile(name string) string {
 	return string(data)
 }
 
+// learnings returns what the project's LEARNINGS.md holds: no learnings
+// when there is no file. A file the parser cannot read ends the run.
+func (r *run) learnings() []ledger.Entry {
+	l, err := ledger.Parse([]byte(r.ledger()))
+	if err != nil {
+		r.fatalf("LEARNINGS.md: %v\n%s", err, r.ledger())
+	}
+	return l.Entries
+}
+
+// filesHolding returns the files under the project, .git included, that
+// hold s.
+func (r *run) filesHolding(s string) []string {
+	var found []string
+	err := filepath.WalkDir(r.project, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(path) //nolint:gosec // G304: the walk stays in the test's own project.
+		if err != nil {
+			return err
+		}
+		if bytes.Contains(data, []byte(s)) {
+			rel, _ := filepath.Rel(r.project, path)
+			found = append(found, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		r.fatalf("%v", err)
+	}
+	return found
+}
+
 // session runs one headless session in the project, the way ./try-plugin
 // starts Claude, and returns what it reported. A session that could not
 // run, or ran without the plugin, ends the run.
@@ -246,7 +340,7 @@ func (r *run) session(prompt string) *report {
 	defer cancel()
 	args := []string{
 		"--setting-sources", "project,local",
-		"--plugin-dir", plugins[!r.scenario.noHooks],
+		"--plugin-dir", r.scenario.plugin(),
 		"--model", model,
 		"--output-format", "stream-json", "--verbose",
 		"--no-session-persistence",
@@ -400,7 +494,10 @@ func check(t *testing.T, s scenario) {
 			t.Logf("run %d failed:\n  %s\nits project and logs are kept in %s", i+1, strings.Join(res.failures, "\n  "), res.dir)
 		}
 	}
-	if passed < s.needed() {
+	switch {
+	case s.measure:
+		t.Logf("%d of %d runs passed; the scenario only measures", passed, s.runs())
+	case passed < s.needed():
 		t.Errorf("%d of %d runs passed; %d must", passed, s.runs(), s.needed())
 	}
 }
@@ -412,6 +509,7 @@ type rate struct {
 	runs        int
 	need        int
 	builtToFail bool
+	measured    bool
 }
 
 var (
@@ -431,7 +529,7 @@ func note(s scenario, results []runResult, builtToFail bool) int {
 	}
 	ratesMu.Lock()
 	defer ratesMu.Unlock()
-	rates = append(rates, rate{name: s.name, passed: passed, runs: len(results), need: s.needed(), builtToFail: builtToFail})
+	rates = append(rates, rate{name: s.name, passed: passed, runs: len(results), need: s.needed(), builtToFail: builtToFail, measured: s.measure})
 	return passed
 }
 
@@ -455,8 +553,11 @@ func printRates(w io.Writer) {
 		}
 		verdict := fmt.Sprintf("needs %d", r.need)
 		ok := r.passed >= r.need
-		if r.builtToFail {
+		switch {
+		case r.builtToFail:
 			verdict, ok = "built to fail", r.passed == 0
+		case r.measured:
+			verdict, ok = "measured", true
 		}
 		status := "ok"
 		if !ok {
