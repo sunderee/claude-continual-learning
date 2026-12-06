@@ -313,9 +313,7 @@ func (r toolResult) text() string {
 func TestStubToolsSayTheyAreNotBuilt(t *testing.T) {
 	s := start(t, Catalog())
 	for i, tt := range []struct{ tool, args string }{
-		{"remember", `{"kind":"rule","statement":"Use pnpm.","why":"The lockfile is pnpm's.","applies_to":"everywhere"}`},
 		{"end", `{"id":"L-k7q2m9","reason":"The branch was merged."}`},
-		{"recall", `{"query":"pnpm"}`},
 		{"guard", `{"id":"L-k7q2m9","mode":"block"}`},
 		{"audit", `{}`},
 	} {
@@ -330,6 +328,38 @@ func TestStubToolsSayTheyAreNotBuilt(t *testing.T) {
 	}
 	if log := s.log.String(); log != "" {
 		t.Errorf("log = %q, want nothing", log)
+	}
+}
+
+// TestToolsWithoutAProject: remember and recall, served with no project
+// folder, return an error result that says so.
+func TestToolsWithoutAProject(t *testing.T) {
+	s := start(t, Catalog())
+	for i, tt := range []struct{ tool, args string }{
+		{"remember", `{"kind":"rule","statement":"Use pnpm.","why":"The lockfile is pnpm's.","applies_to":"everywhere"}`},
+		{"recall", `{"query":"pnpm"}`},
+	} {
+		r := s.call(i, "tools/call", fmt.Sprintf(`{"name":%q,"arguments":%s}`, tt.tool, tt.args))
+		if r.Error != nil {
+			t.Fatalf("%s: error %+v", tt.tool, r.Error)
+		}
+		if got := decode[toolResult](t, r.Result); !got.IsError || !strings.Contains(got.text(), "no project folder") {
+			t.Errorf("%s: result %+v, want an error result about the project folder", tt.tool, got)
+		}
+	}
+}
+
+// TestToolsWithARelativeProject: a project folder that is not an absolute
+// path is named in the error, not taken for none.
+func TestToolsWithARelativeProject(t *testing.T) {
+	for _, tool := range ForProject("proj", nil) {
+		if tool.Name != "recall" {
+			continue
+		}
+		_, err := tool.Call(t.Context(), []byte(`{"query":"pnpm"}`))
+		if err == nil || !strings.Contains(err.Error(), `"proj"`) || !strings.Contains(err.Error(), "not an absolute path") {
+			t.Errorf("recall with a relative project folder: %v", err)
+		}
 	}
 }
 
@@ -609,7 +639,7 @@ func TestClaudeCodeSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, logged bytes.Buffer
-	s := &Server{Name: "continual-learning", Version: "1.2.3", Tools: Catalog(), Log: slog.New(slog.NewTextHandler(&logged, nil))}
+	s := &Server{Name: "continual-learning", Version: "1.2.3", Tools: ForProject(t.TempDir(), nil), Log: slog.New(slog.NewTextHandler(&logged, nil))}
 	if err := s.Serve(context.Background(), bytes.NewReader(data), &out); err != nil {
 		t.Fatalf("Serve = %v", err)
 	}
@@ -637,7 +667,7 @@ func TestClaudeCodeSession(t *testing.T) {
 	}](t, answers[2].Result); string(answers[2].ID) != "1" || len(got.Tools) != 5 {
 		t.Errorf("tools/list: id %s, %d tools", answers[2].ID, len(got.Tools))
 	}
-	if got := decode[toolResult](t, answers[3].Result); string(answers[3].ID) != "2" || !got.IsError || !strings.Contains(got.text(), "not built yet") {
+	if got := decode[toolResult](t, answers[3].Result); string(answers[3].ID) != "2" || got.IsError || !strings.Contains(got.text(), "No learning matches") {
 		t.Errorf("tools/call: id %s, %+v", answers[3].ID, got)
 	}
 	if logged.Len() > 0 {

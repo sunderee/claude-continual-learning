@@ -42,6 +42,12 @@ func (l ParseErrors) Error() string {
 	return fmt.Sprintf("%s (and %d more errors)", l[0], len(l)-1)
 }
 
+// Whole reports whether l refuses the file as a whole, as for a file
+// larger than MaxSize, rather than some of its lines.
+func (l ParseErrors) Whole() bool {
+	return len(l) == 1 && l[0].Line == 0
+}
+
 // Err returns l as an error, or nil if l is empty.
 func (l ParseErrors) Err() error {
 	if len(l) == 0 {

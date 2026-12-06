@@ -32,9 +32,11 @@ func FullName(short string) string {
 	return prefix + short
 }
 
-// Catalog returns the plugin's tools in the order Claude sees them.
+// Catalog returns the plugin's tools in the order Claude sees them, bound
+// to no project, so remember and recall return an error: ForProject binds
+// them to a project's ledger.
 func Catalog() []Tool {
-	return slices.Clone(catalog)
+	return ForProject("", nil)
 }
 
 var catalog = []Tool{
@@ -49,7 +51,7 @@ var catalog = []Tool{
 				"kind": {"type": "string", "enum": ["decision", "rule", "lesson"], "description": "decision: a choice that was made; rule: something to always or never do; lesson: what a failure taught."},
 				"statement": {"type": "string", "description": "The learning in one sentence."},
 				"why": {"type": "string", "description": "The reason behind it, from what was said."},
-				"said_by": {"type": "string", "description": "The name of the person the remark came from, if one was named. Leave it out to use the git user. A name only, never an email address."},
+				"said_by": {"type": "string", "description": "Who made the decision or stated the rule, by name. When the person says they agreed or decided it with others, name them all, such as Ana and Sam. Leave it out when the person speaks only for themselves, and the git user is used. Names only, never an email address."},
 				"applies_to": {"type": "string", "description": "Where it applies: everywhere, paths <globs>, commands <patterns> or tasks <keywords>."},
 				"until": {"type": "string", "description": "What ends it, if anything: date <YYYY-MM-DD>, branch <name> is merged, tag <glob> exists, path <p> exists, path <p> is gone, or a condition in double quotes that only a person can confirm."},
 				"refs": {"type": "array", "items": {"type": "string"}, "description": "Files or commands the learning mentions, used to notice when it goes stale."},
@@ -58,7 +60,7 @@ var catalog = []Tool{
 			"required": ["kind", "statement", "why", "applies_to"],
 			"additionalProperties": false
 		}`,
-		Call: notBuilt("remember"),
+		// ForProject binds remember to a project's ledger.
 	},
 	{
 		Name: "end",
@@ -84,14 +86,14 @@ var catalog = []Tool{
 			"type": "object",
 			"properties": {
 				"query": {"type": "string", "description": "Words to look for in the statement, the reason and the names."},
-				"path": {"type": "string", "description": "A path relative to the project root; finds the learnings that apply to it."},
-				"command": {"type": "string", "description": "A shell command; finds the learnings that apply to it."}
+				"path": {"type": "string", "description": "A path relative to the project root; finds the learnings scoped to it, and counts those that apply everywhere."},
+				"command": {"type": "string", "description": "A shell command; finds the learnings scoped to it, and counts those that apply everywhere."}
 			},
 			"additionalProperties": false
 		}`,
 		ReadOnly:   true,
 		Idempotent: true,
-		Call:       notBuilt("recall"),
+		// ForProject binds recall to a project's ledger.
 	},
 	{
 		Name: "guard",

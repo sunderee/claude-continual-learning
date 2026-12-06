@@ -70,3 +70,32 @@ func TestParseBudget(t *testing.T) {
 		})
 	}
 }
+
+// TestEmailBudget: fields of the longest length the ledger holds, built to
+// make a matcher that backtracks take exponential time, are checked for an
+// email address in linear time. Go's regexp guarantees it; the test
+// measures it anyway, 1,000 times each, as a change checks every field.
+func TestEmailBudget(t *testing.T) {
+	const runs = 1000
+	for name, text := range map[string]string{
+		"dotted words, no @":            strings.Repeat("a.", ledger.MaxText/2),
+		"one long word, no @":           strings.Repeat("a", ledger.MaxText-1) + "!",
+		"a local part, then no top":     strings.Repeat("a.", ledger.MaxText/2-2) + "a@b",
+		"an @, then labels with no top": "a@" + strings.Repeat("a-.", (ledger.MaxText-2)/3),
+		"many @":                        strings.Repeat("a@", ledger.MaxText/2),
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			for range runs {
+				if ledger.HoldsEmail(text) {
+					t.Fatal("found an address")
+				}
+			}
+			d := time.Since(start)
+			t.Logf("%d checks of %d characters in %v", runs, len(text), d)
+			if d > budget {
+				t.Errorf("%v, over %v", d, budget)
+			}
+		})
+	}
+}

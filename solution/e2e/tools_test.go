@@ -24,7 +24,7 @@ func TestToolsNeedNoPermission(t *testing.T) {
 			if d, denied := s.denied(recallTool); denied {
 				r.errorf("the call was denied: %s", d.reason)
 			}
-			if !strings.Contains(call.result, "not built yet") {
+			if call.isError || !strings.Contains(call.result, "No learning matches") {
 				r.errorf("the call did not reach the tool server; it returned %q", call.result)
 			}
 		},

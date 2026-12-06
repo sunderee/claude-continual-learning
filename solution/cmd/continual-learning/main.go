@@ -101,7 +101,8 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, environ []
 		return 2
 	}
 	log := newLog(stderr, environ)
-	server := tools.Server{Name: tools.PluginName, Version: solution.Version(), Tools: tools.Catalog(), Log: log}
+	project := getenv(environ, "CLAUDE_PROJECT_DIR")
+	server := tools.Server{Name: tools.PluginName, Version: solution.Version(), Tools: tools.ForProject(project, environ), Log: log}
 	if err := server.Serve(context.Background(), stdin, stdout); err != nil {
 		log.Error("tool server stopped", "err", err)
 		return 1
