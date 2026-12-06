@@ -128,18 +128,33 @@ type Failure struct {
 	Command string    `json:"command"`
 	Excerpt string    `json:"excerpt,omitempty"`
 	At      time.Time `json:"at,omitzero"`
-	// Then is a later command that worked and may be the way round it.
-	Then string `json:"then,omitempty"`
+	// Then are the later commands that worked and may be the way round
+	// it, oldest first.
+	Then []string `json:"then,omitempty"`
 }
 
 func (s *Session) init() {}
 
 func (s *Session) ids() []string { return slices.Concat(s.Reminded, s.Delivered, s.Ended) }
 
+// dropSecrets drops the failures that check refuses, and all of them if
+// it still refuses the session, as when a secret runs from one failure
+// into the next. A failure passed the check when it was kept, but a .env
+// file written since may hold a value that it holds; refusing the whole
+// session file then would stop every later change to it.
+func (s *Session) dropSecrets(check func(texts ...string) error) {
+	s.Failures = slices.DeleteFunc(s.Failures, func(f Failure) bool {
+		return check(append([]string{f.Command, f.Excerpt}, f.Then...)...) != nil
+	})
+	if len(s.Failures) > 0 && check(s.texts()...) != nil {
+		s.Failures = nil
+	}
+}
+
 func (s *Session) texts() []string {
 	out := s.ids()
 	for _, f := range s.Failures {
-		out = append(out, f.Command, f.Excerpt, f.Then)
+		out = append(append(out, f.Command, f.Excerpt), f.Then...)
 	}
 	return out
 }

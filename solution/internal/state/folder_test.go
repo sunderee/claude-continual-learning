@@ -658,9 +658,10 @@ func TestPruneLeavesLinkTargets(t *testing.T) {
 	}
 }
 
-// TestUpdatesAreChecked: a session or state update that would store a
-// secret is refused whole, and the file stays as it was. So is one the
-// check cannot judge.
+// TestUpdatesAreChecked: a state update that would store a secret is
+// refused whole, and the file stays as it was. So is one the check cannot
+// judge. A session's failure that would store one is dropped, and the
+// rest of the session kept.
 func TestUpdatesAreChecked(t *testing.T) {
 	project := t.TempDir()
 	f, _ := folder(t, project)
@@ -671,20 +672,74 @@ func TestUpdatesAreChecked(t *testing.T) {
 	path := filepath.Join(stateDir(project), "sessions", sessionID+".json")
 	before := read(t, path)
 
-	err := f.UpdateSession(ctx, sessionID, func(s *Session) {
-		s.Failures = append(s.Failures, Failure{Command: "git push", Excerpt: "bad credentials: " + token, At: time.Now()})
-	})
-	if !errors.Is(err, scrub.ErrSecret) {
-		t.Errorf("got %v, want a rejection", err)
+	for name, failures := range map[string][]Failure{
+		"a token in an excerpt":            {{Command: "git push", Excerpt: "bad credentials: " + token, At: time.Now()}},
+		"a token in a command that worked": {{Command: "git push", Then: []string{"git push https://" + token + "@example.com/x.git"}}},
+		// Two halves of a token in two fields, or two failures, are one
+		// secret.
+		"a token split over two fields":   {{Command: token[:20], Excerpt: token[20:]}},
+		"a token split over two failures": {{Command: "deploy", Excerpt: token[:20]}, {Command: token[20:]}},
+	} {
+		err := f.UpdateSession(ctx, sessionID, func(s *Session) { s.Failures = append(s.Failures, failures...) })
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if got := read(t, path); got != before {
+			t.Errorf("%s: the session file is\n%s", name, got)
+		}
 	}
-	// Two halves of a token in two fields are one secret.
-	err = f.UpdateSession(ctx, sessionID, func(s *Session) {
-		s.Failures = append(s.Failures, Failure{Command: token[:20], Excerpt: token[20:]})
-	})
-	if !errors.Is(err, scrub.ErrSecret) {
-		t.Errorf("a token split over two fields: got %v, want a rejection", err)
+	// Only the failure that holds the secret goes, wherever it holds it.
+	if err := f.UpdateSession(ctx, sessionID, func(s *Session) {
+		s.Failures = []Failure{{Command: "git push", Then: []string{"git push https://" + token + "@example.com/x.git"}}, {Command: "npm test"}}
+	}); err != nil {
+		t.Fatal(err)
 	}
-	err = f.UpdateState(ctx, func(s *State) { s.Checked[token] = time.Now() })
+	if s, _ := f.Session(ctx, sessionID); len(s.Failures) != 1 || s.Failures[0].Command != "npm test" {
+		t.Errorf("a token in a command that worked: the session keeps %+v", s.Failures)
+	}
+	// A secret whose halves pass the check alone, split between what
+	// worked after one failure and the next failure, takes them all.
+	first, second := "Aq7vT2xK9p", "Lr4WbN8sYd"
+	if err := os.WriteFile(filepath.Join(project, ".env"), []byte("DB_PASSWORD="+first+second+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.UpdateSession(ctx, sessionID, func(s *Session) {
+		s.Failures = []Failure{{Command: "deploy", Then: []string{first}}, {Command: second}, {Command: "npm test"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := f.Session(ctx, sessionID); len(s.Failures) != 0 {
+		t.Errorf("a secret split between failures: the session keeps %+v", s.Failures)
+	}
+	if err := os.Remove(filepath.Join(project, ".env")); err != nil {
+		t.Fatal(err)
+	}
+
+	// A failure kept before a .env named its secret goes, and the change
+	// that comes with it is kept.
+	password := "Tr0ub4dor" + "&3x"
+	if err := f.UpdateSession(ctx, sessionID, func(s *Session) {
+		s.Failures = append(s.Failures, Failure{Command: "deploy --password " + password}, Failure{Command: "npm test"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, ".env"), []byte("DB_PASSWORD="+password+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.UpdateSession(ctx, sessionID, func(s *Session) { s.Delivered = append(s.Delivered, "L-k7q2m9") }); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := f.Session(ctx, sessionID); len(s.Failures) != 1 || s.Failures[0].Command != "npm test" || !s.Cue || len(s.Delivered) != 1 {
+		t.Errorf("after the .env the session is %+v", s)
+	}
+	if err := os.Remove(filepath.Join(project, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.UpdateSession(ctx, sessionID, func(s *Session) { s.Failures, s.Delivered = nil, nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	err := f.UpdateState(ctx, func(s *State) { s.Checked[token] = time.Now() })
 	if !errors.Is(err, scrub.ErrSecret) {
 		t.Errorf("a token as a key: got %v, want a rejection", err)
 	}
@@ -710,20 +765,29 @@ func TestUpdatesAreChecked(t *testing.T) {
 }
 
 // TestUpdatesAreCheckedAgainstTheEnvironment: the value of an environment
-// variable with a secret name is refused, though nothing else about the
-// text looks secret. The same update goes through without that variable.
+// variable with a secret name is not kept, though nothing else about the
+// text looks secret. The same failure is kept without that variable.
 func TestUpdatesAreCheckedAgainstTheEnvironment(t *testing.T) {
 	password := "Tr0ub4dor" + "&3x"
 	change := func(s *Session) {
+		s.Cue = true
 		s.Failures = append(s.Failures, Failure{Command: "deploy", Excerpt: "login failed with " + password})
 	}
-	f := NewFolder(t.TempDir(), []string{"SERVICE_PASSWORD=" + password}, slog.New(slog.DiscardHandler))
-	if err := f.UpdateSession(t.Context(), sessionID, change); !errors.Is(err, scrub.ErrSecret) {
-		t.Errorf("with the variable: got %v, want a rejection", err)
-	}
-	f = NewFolder(t.TempDir(), nil, slog.New(slog.DiscardHandler))
-	if err := f.UpdateSession(t.Context(), sessionID, change); err != nil {
-		t.Errorf("without the variable: %v", err)
+	for _, tc := range []struct {
+		name    string
+		environ []string
+		kept    int
+	}{
+		{"with the variable", []string{"SERVICE_PASSWORD=" + password}, 0},
+		{"without the variable", nil, 1},
+	} {
+		f := NewFolder(t.TempDir(), tc.environ, slog.New(slog.DiscardHandler))
+		if err := f.UpdateSession(t.Context(), sessionID, change); err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if s, _ := f.Session(t.Context(), sessionID); len(s.Failures) != tc.kept || !s.Cue {
+			t.Errorf("%s: the session is %+v", tc.name, s)
+		}
 	}
 }
 
