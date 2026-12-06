@@ -102,7 +102,7 @@ func TestRememberRecordsTheBranchTip(t *testing.T) {
 	// A branch with no commit of its own keeps no tip: nothing on it can
 	// be merged yet.
 	git("branch", "fresh")
-	if text, isErr := p.call("remember", `{"kind":"rule","statement":"Leave the API alone.","why":"It is frozen.","said_by":"Ana","until":"branch fresh is merged"}`); isErr {
+	if text, isErr := p.call("remember", `{"kind":"rule","statement":"Keep the API frozen.","why":"Clients depend on it.","said_by":"Ana","until":"branch fresh is merged"}`); isErr {
 		t.Fatal(text)
 	}
 	if s, err := state.NewFolder(p.dir, p.environ, nil).State(t.Context()); err != nil || len(s.Tips) != 1 {

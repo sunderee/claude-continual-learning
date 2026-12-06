@@ -310,27 +310,8 @@ func (r toolResult) text() string {
 	return b.String()
 }
 
-func TestStubToolsSayTheyAreNotBuilt(t *testing.T) {
-	s := start(t, Catalog())
-	for i, tt := range []struct{ tool, args string }{
-		{"audit", `{}`},
-	} {
-		r := s.call(i, "tools/call", fmt.Sprintf(`{"name":%q,"arguments":%s}`, tt.tool, tt.args))
-		if r.Error != nil {
-			t.Fatalf("%s: error %+v", tt.tool, r.Error)
-		}
-		got := decode[toolResult](t, r.Result)
-		if !got.IsError || !strings.Contains(got.text(), tt.tool) || !strings.Contains(got.text(), "not built yet") {
-			t.Errorf("%s: result %+v, want an error result saying the tool is not built yet", tt.tool, got)
-		}
-	}
-	if log := s.log.String(); log != "" {
-		t.Errorf("log = %q, want nothing", log)
-	}
-}
-
-// TestToolsWithoutAProject: remember, recall and end, served with no
-// project folder, return an error result that says so.
+// TestToolsWithoutAProject: every tool, served with no project folder,
+// returns an error result that says so.
 func TestToolsWithoutAProject(t *testing.T) {
 	s := start(t, Catalog())
 	for i, tt := range []struct{ tool, args string }{
@@ -338,6 +319,7 @@ func TestToolsWithoutAProject(t *testing.T) {
 		{"recall", `{"query":"pnpm"}`},
 		{"end", `{"id":"L-k7q2m9","reason":"The branch was merged."}`},
 		{"guard", `{"id":"L-k7q2m9","mode":"block"}`},
+		{"audit", `{}`},
 	} {
 		r := s.call(i, "tools/call", fmt.Sprintf(`{"name":%q,"arguments":%s}`, tt.tool, tt.args))
 		if r.Error != nil {

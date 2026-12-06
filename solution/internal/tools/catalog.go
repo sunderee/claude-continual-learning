@@ -1,9 +1,6 @@
 package tools
 
 import (
-	"context"
-	"encoding/json/jsontext"
-	"fmt"
 	"slices"
 	"strings"
 )
@@ -55,7 +52,8 @@ var catalog = []Tool{
 				"applies_to": {"type": "string", "description": "Where it applies: everywhere, paths <globs>, commands <patterns> or tasks <keywords>."},
 				"until": {"type": "string", "description": "What ends it, if anything: date <YYYY-MM-DD>, branch <name> is merged, tag <glob> exists, path <p> exists, path <p> is gone, or a condition in double quotes that only a person can confirm."},
 				"refs": {"type": "array", "items": {"type": "string"}, "description": "Files or commands the learning mentions, used to notice when it goes stale."},
-				"supersedes": {"type": "string", "description": "The id of the learning this one replaces, such as L-k7q2m9."}
+				"supersedes": {"type": "string", "description": "What this learning replaces: the id of a learning, such as L-k7q2m9, or a line of an instruction file as file:line, such as CLAUDE.md:12, as a refused call names it."},
+				"distinct_from": {"type": "array", "items": {"type": "string"}, "description": "The keys, ids or file:line, of what a refused call named as close that this learning neither repeats nor replaces."}
 			},
 			"required": ["kind", "statement", "why", "applies_to"],
 			"additionalProperties": false
@@ -120,18 +118,11 @@ var catalog = []Tool{
 	},
 	{
 		Name: "audit",
-		Description: "Check the project's instruction files and the ledger for references to files or commands that no longer exist, likely duplicates, and files over their line budget. " +
-			"Returns each finding with its file and line, so you can propose the edit to the person.",
+		Description: "Check the project's instruction files and the ledger for references to files or commands that no longer exist, likely duplicates, files over their line budget, " +
+			"lines of CLAUDE.md that apply only to some paths, and lines of learnings that have ended. Returns each finding with its file and line, so you can propose the edit to the person.",
 		InputSchema: `{"type": "object", "properties": {}, "additionalProperties": false}`,
 		ReadOnly:    true,
 		Idempotent:  true,
-		Call:        notBuilt("audit"),
+		// ForProject binds audit to a project.
 	},
-}
-
-// notBuilt is the handler of a tool whose issue is not done yet.
-func notBuilt(name string) func(context.Context, jsontext.Value) (string, error) {
-	return func(context.Context, jsontext.Value) (string, error) {
-		return "", fmt.Errorf("%s is not built yet in this version of the plugin", name)
-	}
 }
