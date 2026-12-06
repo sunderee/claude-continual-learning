@@ -92,6 +92,9 @@ func TestShell(t *testing.T) {
 		{"rm .claude/continual-learning/state.json", ".", state},
 		{"find .claude/continual-learning -delete", ".", state},
 		{"find . -name x -fprint LEARNINGS.md", ".", ledger},
+		{"echo ${x:-$(rm -f LEARNINGS.md)}", ".", ledger},
+		{"echo $(( $(rm -f LEARNINGS.md; echo 1) + 1 ))", ".", ledger},
+		{"cat <<EOF > notes.md\n$(rm -f LEARNINGS.md)\nEOF", ".", ledger},
 		{"find . -maxdepth 0 -exec rm LEARNINGS.md \\;", ".", ledger},
 		{"find . -maxdepth 0 -exec sed -i s/a/b/ LEARNINGS.md ';'", ".", ledger},
 		{"find . -maxdepth 0 -ok tee .claude/continual-learning/state.json \\;", ".", state},
@@ -216,6 +219,8 @@ func TestShell(t *testing.T) {
 		{"cp LEARNINGS.md notes.md", ".", none},
 		{"find . -name '*.md'", ".", none},
 		{"find .claude/continual-learning -type f", ".", none},
+		{"cat <<'EOF' > notes.md\n$(rm -f LEARNINGS.md)\nEOF", ".", none},
+		{"cat <<EOF > notes.md\n\\$(rm -f LEARNINGS.md)\nEOF", ".", none},
 		{"find . -name '*.log' -exec rm {} +", ".", none},
 		{"find . -maxdepth 0 -exec grep -l pnpm LEARNINGS.md \\;", ".", none},
 		{"find . -exec cat {} \\; -exec wc -l LEARNINGS.md \\;", ".", none},
@@ -341,6 +346,7 @@ var (
 		"rm -f T", "rm -rf T", "sed -i.bak s/a/b/ T", "perl -pi -e s/a/b/ T",
 		"dd of=T </dev/null 2>/dev/null", "echo $(rm -f T)", "echo `rm -f T`",
 		"find . -maxdepth 0 -exec rm -rf T ';'", "find . -maxdepth 0 -exec sed -i.bak s/a/b/ T ';'",
+		"echo ${x:-$(rm -f T)}", "echo $(( $(rm -f T; echo 1) + 1 ))", "cat <<EOF\n$(rm -f T)\nEOF",
 		"cat <<EOF > T\nx\nEOF", "cat > T <<'EOF'\nx\nEOF",
 	}
 	// nestedVerbs put T inside a quoted string, so they take only targets

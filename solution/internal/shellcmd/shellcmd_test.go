@@ -170,6 +170,17 @@ func TestSplitHereDocuments(t *testing.T) {
 		{"cat <<EOF\nit's\nEOF\nrm y", []string{"cat", "rm y"}},
 		{`cat <<< "rm x"`, []string{"cat"}},
 		{"x=$(cat <<EOF\nrm y\nEOF\n)", []string{"cat"}},
+		// The shell runs the substitutions in the body when its delimiter is not quoted.
+		{"cat <<EOF > out\n$(rm x)\nEOF\nls", []string{"rm x", "cat >out", "ls"}},
+		{"cat <<EOF\na `rm x` b\nEOF", []string{"rm x", "cat"}},
+		{"cat <<EOF\n${y:-$(rm x)}\nEOF", []string{"rm x", "cat"}},
+		{"cat <<EOF\n$(rm x\nrm y)\nEOF", []string{"rm x", "rm y", "cat"}},
+		{"cat <<-EOF\n\t$(rm x)\n\tEOF\nls", []string{"rm x", "cat", "ls"}},
+		{"cat <<A <<'B'\n$(rm a)\nA\n$(rm b)\nB\nls", []string{"rm a", "cat", "ls"}},
+		{"cat <<EOF\n\\$(rm x) \\`rm y\\` \"$(rm z)\"\nEOF", []string{"rm z", "cat"}},
+		{"cat <<E\"OF\"\n$(rm x)\nEOF", []string{"cat"}},
+		{"cat <<\\EOF\n$(rm x)\nEOF", []string{"cat"}},
+		{"cd sub; cat <<EOF\n$(rm x)\nEOF", []string{"cd sub", "@sub rm x", "@sub cat"}},
 	})
 }
 
@@ -189,6 +200,14 @@ func TestSplitSubstitutions(t *testing.T) {
 		{"rm x) ; rm y", []string{"rm x", "rm y"}},
 		{"$(rm x) y", []string{"rm x", `{{"$(rm x)"}} y`}},
 		{"echo $(case x in a) rm y;; esac)", []string{"case x in a", "rm y", `echo {{"$(case x in a) rm y;; esac)"}}`}},
+		// The shell runs the substitutions inside a parameter or an arithmetic expansion.
+		{"echo ${x:-$(rm a)}", []string{"rm a", `echo {{"${x:-$(rm a)}"}}`}},
+		{"echo \"${x:-`rm a`}\"", []string{"rm a", "echo {{\"${x:-`rm a`}\"}}"}},
+		{"echo ${x:-${y:-$(rm a)}}", []string{"rm a", `echo {{"${x:-${y:-$(rm a)}}"}}`}},
+		{"echo $(( $(rm a) + 1 ))", []string{"rm a", `echo {{"$(( $(rm a) + 1 ))"}}`}},
+		{"echo $(( `rm a` ))", []string{"rm a", "echo {{\"$(( `rm a` ))\"}}"}},
+		{"echo $(( $((1)) + $(rm a) ))", []string{"rm a", `echo {{"$(( $((1)) + $(rm a) ))"}}`}},
+		{"echo ${x:-\\$(rm a)}", []string{`echo {{"${x:-\\$(rm a)}"}}`}},
 	})
 }
 
