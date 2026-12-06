@@ -36,6 +36,8 @@ func ForProject(project string, environ []string) []Tool {
 			tools[i].Call = l.remember
 		case "recall":
 			tools[i].Call = l.recall
+		case "end":
+			tools[i].Call = l.end
 		}
 	}
 	return tools

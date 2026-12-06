@@ -159,11 +159,15 @@ func Delivery(header string, es []ledger.Entry) (string, int) {
 }
 
 // describe returns the line of the brief for e: its id, kind, who said
-// it and when, the statement, why and the condition that ends it.
+// it and when, the statement, why, the condition that ends it, and when
+// and why it ended.
 func describe(e ledger.Entry) string {
 	s := fmt.Sprintf("- %s (%s, said by %s on %s): %s Why: %s", e.ID, e.Kind, e.SaidBy, e.On, clip(e.Statement, maxStatement), clip(e.Why, maxWhy))
 	if e.Until.Kind != ledger.UntilNone {
 		s += " Until: " + clip(e.Until.String(), maxUntil)
+	}
+	if !e.Ended.IsZero() {
+		s += " Ended: " + e.Ended.On.String() + ", " + clip(e.Ended.Reason, maxWhy)
 	}
 	return line(s)
 }

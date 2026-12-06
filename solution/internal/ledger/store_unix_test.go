@@ -72,7 +72,7 @@ func TestReadOnly(t *testing.T) {
 		t.Cleanup(func() { chmod(t, dir, 0o755) })
 		for name, op := range map[string]operation{
 			"Add":       add(temporal()),
-			"End":       end("L-a1b2c3", ledger.Ended{On: today, Reason: "a test ended it"}),
+			"End":       end("L-a1b2c3", "a test ended it"),
 			"Supersede": supersede("L-a1b2c3", temporal()),
 			"SetGuard":  setGuard("L-a1b2c3", ledger.Guard{Mode: ledger.Remind}),
 		} {

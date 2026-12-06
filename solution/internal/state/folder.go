@@ -223,6 +223,9 @@ func checkIDs(v stored) error {
 			return ErrID
 		}
 	}
+	if s, ok := v.(*State); ok {
+		return s.checkCommits()
+	}
 	return nil
 }
 

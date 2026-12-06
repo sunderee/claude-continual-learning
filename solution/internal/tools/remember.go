@@ -13,6 +13,8 @@ import (
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
 	"github.com/sunderee/claude-continual-learning/solution/internal/scrub"
+	"github.com/sunderee/claude-continual-learning/solution/internal/state"
+	"github.com/sunderee/claude-continual-learning/solution/internal/until"
 )
 
 // rememberArgs are remember's arguments, as its input schema names them.
@@ -64,6 +66,9 @@ func (l *learnings) remember(ctx context.Context, args jsontext.Value) (string, 
 	}
 	if err != nil {
 		return "", notRecorded(err)
+	}
+	if e.Until.Kind == ledger.UntilMerged {
+		l.keepTip(ctx, id, e.Until.Arg)
 	}
 
 	var b strings.Builder
@@ -212,4 +217,18 @@ func notRecorded(err error) error {
 		return fmt.Errorf("not recorded: the argument %q %w. Nothing was written; correct it and call remember again", name, fe.Err)
 	}
 	return fmt.Errorf("not recorded: %w", err)
+}
+
+// keepTip keeps, in state.json, the commit the branch is at for the
+// learning id, which ends when the branch is merged, when the branch has a
+// commit of its own: a branch merged and deleted before the next check can
+// then still be told merged. It is kept only when git can tell it, and a
+// failure only loses what the next check would keep anyway, so the
+// learning stays recorded.
+func (l *learnings) keepTip(ctx context.Context, id, branch string) {
+	tip, err := until.OwnTip(ctx, l.project, l.environ, branch)
+	if err != nil || tip == "" {
+		return
+	}
+	_ = state.NewFolder(l.project, l.environ, nil).UpdateState(ctx, func(s *state.State) { s.Tips[id] = tip })
 }

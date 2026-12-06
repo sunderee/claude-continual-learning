@@ -184,7 +184,7 @@ The parser's tests in `internal/ledger` fix the rest of the grammar, and `intern
 
 The store in `internal/ledger` is the only code that reads or writes the file; a test fails if code anywhere else opens it. Its rules, each fixed by a test there:
 
-- A new learning goes to the end of the active list, under an id drawn at random that no learning in the file has. A learning that ends moves to the top of the ended list. A learning that supersedes another takes its place, and the other ends on the new one's date with the reason `superseded by <id>`.
+- A new learning goes to the end of the active list, under an id drawn at random that no learning in the file has. A learning that ends moves to the top of the ended list. Several that end at once, as when their conditions are met, end in one change; one another session has already ended is skipped. A learning that supersedes another takes its place, and the other ends on the new one's date with the reason `superseded by <id>`.
 - A `LEARNINGS.md` that is a symbolic link is refused wherever it points, inside the project too, and nothing is read or written through it. One that is not a regular file, or is read-only, is an error and is left as it is.
 - A change that would make the file larger than 1 MiB is refused.
 - A new learning is recorded by git's `user.name`, as git reads it in the project folder, and dated by the program's clock, in the clock's own time zone. A recorder or a date that comes with the learning is ignored. `Said by` is the name given, or else the recorder. Each new learning asks git again.
@@ -200,8 +200,8 @@ The store in `internal/ledger` is the only code that reads or writes the file; a
 
 | File | Holds |
 |---|---|
-| `state.json` | Breach counts per guard, delivery counts per learning, time of the last checks |
-| `sessions/<session id>.json` | Per-session flags: reminders already given, failures seen, learnings already delivered. Removed after 14 days. |
+| `state.json` | Breach counts per guard, delivery counts per learning, time of the last checks, and, for each learning with a branch condition, the last commit seen on the branch outside the default branch |
+| `sessions/<session id>.json` | Per-session flags: reminders already given, failures seen, learnings already delivered, learnings that ended at a `Stop` and that Claude has not been told of. Removed after 14 days. |
 | `errors.log` | The program's own errors, one line each. At 256 KiB it becomes `errors.log.old`, replacing the one before. |
 | `lock` | Nothing. Every change to `state.json`, a session file or `LEARNINGS.md` holds an advisory lock on it. |
 | `LEARNINGS.md.tmp` | A new `LEARNINGS.md` while a change writes it |
@@ -213,6 +213,7 @@ The rules for the folder and its files, each fixed by a test in `internal/state`
 - The folder must be a folder. If it is a symbolic link, the program refuses it wherever it points and writes nothing through it; its errors then go to stderr. Inside the project, its `.gitignore` would hide the target's new files from git. A `.claude` folder that is a link to elsewhere in the project is followed, and one that leads out of it is refused, since every path goes through `os.Root`.
 - A session id is 1 to 128 letters, digits, `-` and `_`, starting with a letter or a digit. Any other id is refused, so no id names a file outside `sessions/`.
 - The keys of `state.json` and the lists of rules and learnings in a session file hold ids of the same form, never free text. The secret check reads the keys in the order the file holds them, sorted, so two keys next to each other in the file are next to each other for the check.
+- A branch's commit in `state.json` must be a commit id as git prints it: 40 hexadecimal digits, or 64 in a SHA-256 repository. Any other value is refused. The secret check does not read these values, since it would take any commit id for a random secret.
 - A file that is not a regular file, is larger than 1 MiB, is not the JSON the program writes (a byte-order mark, a name given twice and invalid UTF-8 included), or holds an id of another form, is reset to empty, with one line in `errors.log`.
 - A change is written to `<file>.tmp` and then renamed over the file, so a reader sees the old file or the new one, never part of either. There is no `fsync`.
 - At `SessionEnd` the program removes the files in `sessions/` last changed more than 14 days ago, by their modification time, a `.tmp` left by a write cut short included. It leaves folders and links in `sessions/` alone.
@@ -224,11 +225,11 @@ All hooks are command hooks that run the launcher with the argument `hook`, with
 | Event | What the program does |
 |---|---|
 | `SessionStart` | Evaluates end conditions and staleness. Injects the brief: what the ledger is, the names of the tools, the active project-wide learnings that are not in an instruction file, and notices (rules that ended, lines that look stale, parse errors). Runs again after compaction. |
-| `UserPromptSubmit` | Injects learnings scoped to a task the prompt mentions. Sets a per-session flag when the prompt has cues of a decision or correction, and adds a one-line nudge to record it. Stores no prompt text. |
+| `UserPromptSubmit` | Tells Claude, once, of the learnings that ended at a `Stop` of the session. Injects learnings scoped to a task the prompt mentions. Sets a per-session flag when the prompt has cues of a decision or correction, and adds a one-line nudge to record it. Stores no prompt text. |
 | `PreToolUse` | Stops the first shell command of a session that a command-scoped learning matches, with the learning as the reason. Guards: stop once with the reminder, or block. Refuses direct edits to the ledger and state folder, and shell commands that run the person-only CLI commands. Allows our own tools without a prompt. Refuses an edit to an instruction file whose new content contains a secret. "Protected files" says how. |
 | `PostToolUse` | After a `Read`, `Edit`, `Write`, `MultiEdit` or `NotebookEdit` of a file under a scoped path, injects the learnings for that path once per session. After a shell command succeeds, notes it for lesson detection. After a call of `remember` that recorded a learning, clears the session's cue flag. |
 | `PostToolUseFailure` | Records the failed command and a checked excerpt of the error for this session. |
-| `Stop` | If the prompt had decision cues and nothing was recorded, asks Claude once to record it or move on. If a failure was followed by a command that worked and no lesson exists, asks once the same way. Never asks when `stop_hook_active` is true. |
+| `Stop` | Checks the end conditions again when the last check was 10 minutes ago or more, and ends the learnings whose condition is met. If the prompt had decision cues and nothing was recorded, asks Claude once to record it or move on. If a failure was followed by a command that worked and no lesson exists, asks once the same way. Never asks when `stop_hook_active` is true. |
 | `InstructionsLoaded` | Notes which instruction files loaded, for the audit and for delivery counts. |
 | `SessionEnd` | Prunes old session files. Must finish within the 1.5 second budget. |
 
@@ -245,14 +246,14 @@ The program reads at most 4 MiB of an event. It refuses an event that is longer,
 | Tool | Purpose |
 |---|---|
 | `remember` | Record a learning: kind, statement, why, said by, applies to, until, refs, and optionally the id it supersedes |
-| `end` | End a learning with a reason |
+| `end` | End a learning, with a reason, which is required |
 | `recall` | Find learnings by text, path or command, with provenance, ended ones included |
 | `guard` | Attach a guard to a rule, or switch it to block when the person reports repeated breaking |
 | `audit` | Return findings on the instruction files and the ledger: stale references, likely duplicates, files over budget |
 
 There is no tool that lifts a block.
 
-`remember` takes `applies_to` and `until` in the forms the ledger writes, and forgives missing backticks and the letter case of the first word. A refused call names the argument and writes nothing. A secret in any argument refuses the whole call, and the error never holds the secret. The result gives the new id and asks Claude to mention the learning in one line. `recall` matches the words of its query as plain text, ignoring case, against everything a learning holds, ended ones included. The learnings that hold the most words come first, at most 20, and the result says how many more match. A path finds the learnings whose globs match it. A command finds those whose patterns match one of its simple commands, as `internal/shellcmd` splits it: a pattern matches a command that starts with its words, and its first word is compared by its last part, so `/usr/bin/npm install` matches `npm install`. With a path or a command, the result also counts the active learnings that apply everywhere, since they apply there too.
+`remember` takes `applies_to` and `until` in the forms the ledger writes, and forgives missing backticks and the letter case of the first word. A refused call names the argument and writes nothing. For a learning that ends when a branch is merged, `remember` also keeps the commit the branch is at, if git has the branch and it has a commit outside the default branch. `end` takes the id of an active learning and a reason. The store dates the end, and the reason passes the same checks as a learning's fields: one line of at most 500 characters, no email address and no secret. An unknown id points to `recall`, and an ended one says so. A secret in any argument refuses the whole call, and the error never holds the secret. The result gives the new id and asks Claude to mention the learning in one line. `recall` matches the words of its query as plain text, ignoring case, against everything a learning holds, ended ones included. The learnings that hold the most words come first, at most 20, and the result says how many more match. A path finds the learnings whose globs match it. A command finds those whose patterns match one of its simple commands, as `internal/shellcmd` splits it: a pattern matches a command that starts with its words, and its first word is compared by its last part, so `/usr/bin/npm install` matches `npm install`. With a path or a command, the result also counts the active learnings that apply everywhere, since they apply there too.
 
 The server is marked `alwaysLoad` in the plugin's `.mcp.json`, so the five descriptions are in Claude's context from the start of each session and Claude calls a tool without looking it up. The session waits for the server at startup, for at most its 30-second connect timeout. The program starts in milliseconds; a first run that downloads or builds the program has to fit in that time, or that session runs without the tools (#66). The session-start brief still names the tools and says when to use them.
 
@@ -292,15 +293,39 @@ A delivery lists each learning as the brief does, under a line that says why it 
 
 | Condition | How it is checked |
 |---|---|
-| `date` | Against the clock |
-| `branch <name> is merged` | The branch tip recorded at capture is an ancestor of the default branch. If the branch has disappeared and that cannot be shown, as after a squash merge, Claude is asked to confirm with the person. |
-| `tag <glob> exists` | `git tag --list` |
+| `date` | Against the program's clock, in its own time zone, as the store dates every change. A learning ends on its end date, not the day after. |
+| `branch <name> is merged` | A commit the plugin saw on the branch, outside the default branch's history, is now in it. That commit is the branch's tip, local or else on the remote `origin`, or, once the branch is gone, the one kept for it. The default branch is the one `origin/HEAD` names, and the local `main`, or else `master`. A branch with no commit of its own is not merged when the default branch moves past it. When it cannot be shown, as after a squash merge or a rebase, Claude is asked to confirm with the person. |
+| `tag <glob> exists` | `git tag --list`, where `*` also matches a `/` |
 | `path <p> exists` / `is gone` | A file check inside the project root |
 | Quoted text | Never checked by code. Shown with the rule; Claude ends it through the `end` tool when the person says it happened. |
 
-Conditions are evaluated at session start and at `Stop`. The program never runs a command taken from the ledger: the file is committed and shared, so a line in it must not be able to execute anything.
+Conditions are evaluated at session start and at `Stop`. The program never runs a command taken from the ledger: the file is committed and shared, so a line in it must not be able to execute anything. Git is called with a list of arguments, never through a shell. A branch is passed as a full ref, such as `refs/heads/<name>`, and a tag's glob after `--`, so a name with shell characters or a leading dash is only a name. A branch name git would read as more than a name, with `^`, `~`, `..`, `@{` or a glob, matches no branch. A path is read through `os.Root`, so one that leads out of the project, by `..`, by being absolute or through a link, cannot be checked.
+
+How the checks run:
+
+- At session start every condition code can check is checked, and at `Stop` again when the last check was 10 minutes ago or more. A ledger with no such condition is only read, and nothing is written.
+- A learning whose condition is met moves to the ended list, dated by the store, with the condition as its reason, such as `` branch `redesign` is merged `` or `its end date 2026-12-31 came`. The brief says it ended and no longer lists it; one that ended at a `Stop` is told with the session's next prompt. Either way Claude is told once.
+- A check answers met, not met, or cannot tell. Cannot tell ends nothing, and the condition is checked again the next time: outside a git repository, with no default branch the plugin knows, or when git takes longer than 250 ms in one check. A git call still running when the 250 ms are up is stopped.
+- Git is asked for the tips of every branch the conditions name in one call, `git for-each-ref`, and for those merged into the default branch in one more for each of its commits. Only a branch that is gone costs calls of its own. The conditions are checked in a random order, so when git runs out of time, those left get their turn in a later check.
+- Every learning that ends in one check ends in one change of the ledger. A session start with 900 conditions, 300 of them met at once, and a 5,000-line `CLAUDE.md` takes 118 ms on the development Mac.
+- `state.json` keeps, for each learning with a branch condition, the last commit seen on the branch outside the default branch: from `remember`, when the branch has a commit of its own, and from each check. So a branch merged and then deleted is still told merged, by a merge commit or a fast-forward. A learning's commit is dropped once it ends, and kept while the ledger cannot be read, or when the learning is newer than the ledger the check read.
+- When a branch is gone, and the commit kept for it is not in the default branch or none was kept, the brief asks Claude to confirm with the person and to call `end` if it was merged. So it does when the branch points into the default branch at a commit the plugin never saw on it. It asks once a week at most for each learning, and three questions at most in one brief; the others wait for a later session.
+- What ended at a `Stop` is told with the next prompt only once the ledger can be read; until then it is kept for a later prompt. If only some lines cannot be read, the learnings it can read are told.
+- Several learnings that end at once end in one change. When the store refuses a reason, as one that looks like a secret, they are ended one by one, so the others still end; when it refuses the file, none is tried again.
 
 Staleness has two sources. A learning's `Refs` are checked for existence. Instruction files are scanned for path-like text in backticks, for `npm`, `pnpm` and `yarn` script names checked against `package.json`, and for `make` targets checked against the `Makefile`. Findings go to Claude at session start with the file and line, and Claude proposes the edit.
+
+What counts as stale, each case fixed by a test in `internal/stale`:
+
+- A path is one word, relative, with a slash, a file extension or a leading dot, and no URL, glob, variable or option. It is stale when it is not there. A path without an extension, such as `and/or` or `feature/x`, counts only when its first folder exists. A version number such as `v1.2.3` is no path, and `Node.js` is a product, not a file. A path with `..` or one that is absolute is not checked.
+- `npm run <s>`, `npm test`, and `pnpm` or `yarn` with a script name are stale when the `package.json` at the root has no such script. With no `package.json` at the root, as in a monorepo, or one that cannot be read, nothing is flagged.
+- `make <target>` is stale when the `Makefile` at the root has no such target. The target is the first word that is no option, no option's value, such as the folder after `-I`, and no assignment. A `make` that reads another folder or file, with `-C`, `-f` or their long forms, is not checked. With no `Makefile` at the root, nothing is flagged. A `Makefile` with an `include`, a pattern rule or a variable in a target may make any target, so it flags nothing.
+- A missing path that git ignores, such as `.env`, is made on each machine, so it is not flagged. Outside a git repository, or when git takes longer than 250 ms to say, it is.
+- The instruction files are `CLAUDE.md`, `CLAUDE.local.md` and `.claude/CLAUDE.md` at the project's root, and the `.md` files under `.claude/rules`, 200 at most. A `CLAUDE.md` in a subfolder is not scanned, since Claude Code loads it only when it reads files there. Fenced code is skipped, as is a file over 1 MiB or one with a NUL byte. A 5,000-line `CLAUDE.md` with two 1 MiB rules files is scanned in about 120 ms.
+- A learning is flagged once, for the first of its `Refs` that is gone. Claude is asked to propose to the person to update it, with `remember` and `supersedes`, or to end it.
+- The lines of instruction files are listed under one notice that asks Claude to propose a fix for each and, once the person approves, to replace the line and add no second one that contradicts it.
+
+The brief lists at most 10 notices and counts the rest. They come in this order: lines of the ledger that cannot be read, questions about gone branches, learnings that ended, a recorder git cannot name, learnings whose references are gone, and stale lines of instruction files. The brief lists three learnings that ended one by one, and the rest by id in one more notice, so every question and every learning that ended fits within the 10.
 
 ## Guards
 

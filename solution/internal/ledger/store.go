@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/gitx"
@@ -146,14 +147,14 @@ func (s *Store) Add(ctx context.Context, e Entry) (string, error) {
 	return e.ID, nil
 }
 
-// End moves the active learning id to the top of the ended list, ended as
-// given.
-func (s *Store) End(ctx context.Context, id string, ended Ended) error {
-	if ended.IsZero() {
-		return errors.New("ledger: an end needs a date and a reason")
-	}
-	if holdsEmail(ended.Reason) {
-		return &FieldError{Field: "ended", Err: ErrEmailAddress}
+// End moves the active learning id to the top of the ended list, ended
+// today by the program's clock, for reason. The caller gives no date, so
+// none can be invented. A reason that is empty, or holds an email address,
+// is refused.
+func (s *Store) End(ctx context.Context, id, reason string) error {
+	ended, err := s.ended(reason)
+	if err != nil {
+		return err
 	}
 	return s.change(ctx, func(l *Ledger) ([]string, error) {
 		i, err := find(l, id)
@@ -163,6 +164,74 @@ func (s *Store) End(ctx context.Context, id string, ended Ended) error {
 		l.Entries[i].Ended = ended
 		return []string{ended.Reason}, nil
 	})
+}
+
+// Ending is a learning to end, and why.
+type Ending struct {
+	ID     string
+	Reason string
+}
+
+// EndAll ends each learning of ends as End does, in one change, and
+// returns the ids it ended. A learning that is no longer active, or not in
+// the ledger, is skipped, since another session may have ended it; with
+// none to end, the file is not written. A reason End refuses refuses the
+// whole change.
+func (s *Store) EndAll(ctx context.Context, ends []Ending) ([]string, error) {
+	endings := make([]Ended, len(ends))
+	for i, x := range ends {
+		var err error
+		if endings[i], err = s.ended(x.Reason); err != nil {
+			return nil, err
+		}
+	}
+	var done []string
+	err := s.change(ctx, func(l *Ledger) ([]string, error) {
+		var texts []string
+		for i, x := range ends {
+			j, err := find(l, x.ID)
+			switch {
+			case errors.Is(err, ErrUnknownID), errors.Is(err, ErrEnded):
+				continue
+			case err != nil:
+				return nil, err
+			}
+			l.Entries[j].Ended = endings[i]
+			texts = append(texts, endings[i].Reason)
+			done = append(done, x.ID)
+		}
+		if len(done) == 0 {
+			return nil, errUnchanged
+		}
+		return texts, nil
+	})
+	if errors.Is(err, errUnchanged) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return done, nil
+}
+
+// errUnchanged stops a change that has nothing to write.
+var errUnchanged = errors.New("ledger: nothing to change")
+
+// ended returns the Ended of a learning that ends today for reason, or
+// why reason is refused: it is empty, holds an email address, or is no
+// valid value of the field.
+func (s *Store) ended(reason string) (Ended, error) {
+	if strings.TrimSpace(reason) == "" {
+		return Ended{}, &FieldError{Field: "ended", Err: errors.New("needs a reason")}
+	}
+	if holdsEmail(reason) {
+		return Ended{}, &FieldError{Field: "ended", Err: ErrEmailAddress}
+	}
+	ended := Ended{On: DateOf(s.now()), Reason: reason}
+	if err := ended.check(); err != nil {
+		return Ended{}, &FieldError{Field: "ended", Err: err}
+	}
+	return ended, nil
 }
 
 // Supersede records e as a new learning in the place of the active

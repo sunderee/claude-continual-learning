@@ -55,13 +55,20 @@ func (h *hooks) send(event, fields string) (string, hookAnswer) {
 // sendIn is send in the session id.
 func (h *hooks) sendIn(session, event, fields string) (string, hookAnswer) {
 	h.t.Helper()
+	out, a := h.sendInLogged(session, event, fields)
+	if log := errorLog(h.t, h.project); log != "" {
+		h.t.Fatalf("%s: errors.log = %q", event, log)
+	}
+	return out, a
+}
+
+// sendInLogged is sendIn for an event that may log an error.
+func (h *hooks) sendInLogged(session, event, fields string) (string, hookAnswer) {
+	h.t.Helper()
 	input := `{"hook_event_name":"` + event + `","session_id":"` + session + `","cwd":` + quote(h.project) + fields + `}`
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"hook"}, strings.NewReader(input), &stdout, &stderr, h.environ); code != 0 || stderr.Len() > 0 {
 		h.t.Fatalf("%s: exit %d, stderr %q", event, code, stderr.String())
-	}
-	if log := errorLog(h.t, h.project); log != "" {
-		h.t.Fatalf("%s: errors.log = %q", event, log)
 	}
 	var a hookAnswer
 	if out := stdout.String(); out != "" {

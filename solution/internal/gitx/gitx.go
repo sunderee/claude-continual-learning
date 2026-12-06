@@ -19,6 +19,9 @@ var (
 	ErrUnset = errors.New("gitx: the setting has no value")
 )
 
+// errTooLong is the error for an answer longer than maxOutput.
+var errTooLong = errors.New("the answer is too long")
+
 // maxOutput is the most bytes git may print in answer to one command.
 const maxOutput = 64 << 10
 
@@ -69,7 +72,7 @@ func run(ctx context.Context, dir string, environ []string, args ...string) (str
 		return "", fmt.Errorf("gitx: git %s: %w", args[0], err)
 	}
 	if out.over {
-		return "", fmt.Errorf("gitx: git %s printed more than %d bytes", args[0], maxOutput)
+		return "", fmt.Errorf("gitx: git %s printed more than %d bytes: %w", args[0], maxOutput, errTooLong)
 	}
 	return out.buf.String(), nil
 }

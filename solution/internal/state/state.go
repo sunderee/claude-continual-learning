@@ -27,6 +27,12 @@ type State struct {
 	// Checked holds, by the name of a check such as "end-conditions", when
 	// it last ran.
 	Checked map[string]time.Time `json:"checked,omitempty"`
+	// Tips holds, by learning id, the commit the branch of its end
+	// condition was last seen at, so that a branch merged and then
+	// deleted can still be told merged. Each value is a commit id as git
+	// prints it, which the secret check does not read: it would take any
+	// commit id for a random secret, and the file holds nothing else here.
+	Tips map[string]string `json:"tips,omitempty"`
 }
 
 func (s *State) init() {
@@ -39,13 +45,30 @@ func (s *State) init() {
 	if s.Checked == nil {
 		s.Checked = map[string]time.Time{}
 	}
+	if s.Tips == nil {
+		s.Tips = map[string]string{}
+	}
 }
 
 // ids returns the keys in the order the file holds them, so that the
 // secret check sees as neighbours the keys a reader sees as neighbours.
 func (s *State) ids() []string {
 	return slices.Concat(slices.Sorted(maps.Keys(s.Breaches)), slices.Sorted(maps.Keys(s.Deliveries)),
-		slices.Sorted(maps.Keys(s.Checked)))
+		slices.Sorted(maps.Keys(s.Checked)), slices.Sorted(maps.Keys(s.Tips)))
+}
+
+// commitID is what a value of State.Tips must be: a commit id as git
+// prints it, 40 hex digits, or 64 in a repository that uses SHA-256.
+var commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// checkCommits returns ErrID if a value of s.Tips is not a commit id.
+func (s *State) checkCommits() error {
+	for _, c := range s.Tips {
+		if !commitID.MatchString(c) {
+			return ErrID
+		}
+	}
+	return nil
 }
 
 func (s *State) texts() []string { return s.ids() }
@@ -91,6 +114,10 @@ type Session struct {
 	Cue bool `json:"cue,omitempty"`
 	// Failures holds the commands that failed, for lesson detection.
 	Failures []Failure `json:"failures,omitempty"`
+	// Ended holds the ids of the learnings that ended during the session,
+	// because their condition was met, and that Claude has not been told
+	// of yet.
+	Ended []string `json:"ended,omitempty"`
 }
 
 // Failure is a command that failed, with an excerpt of its error.
@@ -102,7 +129,7 @@ type Failure struct {
 
 func (s *Session) init() {}
 
-func (s *Session) ids() []string { return slices.Concat(s.Reminded, s.Delivered) }
+func (s *Session) ids() []string { return slices.Concat(s.Reminded, s.Delivered, s.Ended) }
 
 func (s *Session) texts() []string {
 	out := s.ids()

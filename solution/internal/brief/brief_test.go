@@ -222,6 +222,26 @@ func TestDelivery(t *testing.T) {
 	}
 }
 
+// TestDeliveryOfEnded: the line of a learning that ended says when and
+// why, after its condition, and ends within the line's cap.
+func TestDeliveryOfEnded(t *testing.T) {
+	e := decision("L-p4th01", "Write docs by hand.")
+	e.Until = ledger.Until{Kind: ledger.UntilExists, Arg: "docs/generated.md"}
+	e.Ended = ledger.Ended{On: ledger.Date{Year: 2026, Month: 12, Day: 6}, Reason: "path `docs/generated.md` exists"}
+	text, _ := brief.Delivery("Ended:", []ledger.Entry{e})
+	if !strings.HasSuffix(text, "Until: path `docs/generated.md` exists Ended: 2026-12-06, path `docs/generated.md` exists") {
+		t.Errorf("the line of an ended learning is %q", text)
+	}
+	e.Ended.Reason = strings.Repeat("r", ledger.MaxText)
+	text, _ = brief.Delivery("Ended:", []ledger.Entry{e})
+	if !strings.Contains(text, "Ended: 2026-12-06, rrr") || utf8.RuneCountInString(text) > len("Ended:\n")+brief.MaxLine {
+		t.Errorf("a long reason gave %q", text)
+	}
+	if text, _ := brief.Delivery("Active:", []ledger.Entry{decision("L-n0end1", "Use pnpm.")}); strings.Contains(text, "Ended") {
+		t.Errorf("an active learning's line is %q", text)
+	}
+}
+
 // TestDeliveryCap: for statements of many lengths, a delivery stays under
 // the cap and ends by counting the learnings it left out.
 func TestDeliveryCap(t *testing.T) {

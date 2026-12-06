@@ -33,6 +33,7 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 	folder := state.NewFolder(project, environ, log)
 	c := &capturer{folder: folder, log: log}
 	d := &deliverer{project: project, environ: environ, folder: folder, log: log}
+	en := &ender{project: project, environ: environ, folder: folder, log: log}
 	h.SessionStart = func(ctx context.Context, e *hook.SessionStart) (hook.Answer, error) {
 		// Compaction and /clear take the scoped learnings given so far out
 		// of Claude's context, so they may come again.
@@ -41,7 +42,11 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 				log.Error("the learnings given in the session could not be forgotten", "err", err)
 			}
 		}
-		return hook.AddContext(sessionBrief(ctx, project, environ)), nil
+		out, err := en.run(ctx, true)
+		if err != nil {
+			log.Error("the end conditions could not all be checked", "err", err)
+		}
+		return hook.AddContext(sessionBrief(ctx, project, environ, out.notices())), nil
 	}
 	h.PreToolUse = func(ctx context.Context, e *hook.PreToolUse) (hook.Answer, error) {
 		if a, err := preToolUse(protect.New(project, environ), e); err != nil || a != (hook.Answer{}) {
@@ -54,15 +59,21 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 		return hook.Deny(reason), nil
 	}
 	h.UserPromptSubmit = func(ctx context.Context, e *hook.UserPromptSubmit) (hook.Answer, error) {
+		ended, endErr := en.tell(ctx, e.SessionID)
 		learnings, err := d.task(ctx, e)
 		nudge, cueErr := c.prompt(ctx, e)
-		return addContext(log, errors.Join(err, cueErr), learnings, nudge)
+		return addContext(log, errors.Join(endErr, err, cueErr), ended, learnings, nudge)
 	}
 	h.PostToolUse = func(ctx context.Context, e *hook.PostToolUse) (hook.Answer, error) {
 		learnings, err := d.file(ctx, e)
 		return addContext(log, errors.Join(err, c.toolUsed(ctx, e)), learnings)
 	}
-	h.Stop = c.stop
+	h.Stop = func(ctx context.Context, e *hook.Stop) (hook.Answer, error) {
+		if err := en.atStop(ctx, e.SessionID); err != nil {
+			log.Error("the end conditions could not all be checked", "err", err)
+		}
+		return c.stop(ctx, e)
+	}
 	h.SessionEnd = func(context.Context, *hook.SessionEnd) error {
 		_, err := folder.PruneSessions(time.Now())
 		return err
@@ -100,11 +111,12 @@ func preToolUse(c *protect.Checker, e *hook.PreToolUse) (hook.Answer, error) {
 }
 
 // sessionBrief returns the brief for the start of a session in project:
-// docs/technical-spec.md, "Hooks". A ledger that cannot be read, or that
-// has lines that cannot be parsed, is a notice in the brief, as is a git
-// user the ledger cannot name.
-func sessionBrief(ctx context.Context, project string, environ []string) string {
-	var in brief.Input
+// docs/technical-spec.md, "Hooks". notices come first among its notices,
+// after the ledger's own: a ledger that cannot be read, or that has lines
+// that cannot be parsed. Then come a git user the ledger cannot name, and
+// learnings and lines of the instruction files that name what is gone.
+func sessionBrief(ctx context.Context, project string, environ []string, notices []string) string {
+	in := brief.Input{Notices: notices}
 	l, err := ledger.NewStore(project, environ).Read()
 	unreadable, partial := errors.AsType[ledger.ParseErrors](err)
 	switch {
@@ -118,6 +130,7 @@ func sessionBrief(ctx context.Context, project string, environ []string) string 
 	if _, notice := ledger.Recorder(ctx, project, environ); notice != "" {
 		in.Notices = append(in.Notices, notice)
 	}
+	in.Notices = append(in.Notices, staleNotices(ctx, project, environ, in.Ledger)...)
 	return brief.SessionStart(in)
 }
 

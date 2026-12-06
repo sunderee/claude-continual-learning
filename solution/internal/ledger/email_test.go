@@ -99,7 +99,7 @@ func TestEmailsAreRefused(t *testing.T) {
 		{"with a small @", add(with(func(e *ledger.Entry) { e.Why = "ana\ufe6bexample.com asked." })), "why"},
 		{"in capitals, with plus addressing", add(with(func(e *ledger.Entry) { e.Statement = "Copy ANA+LEDGER@EXAMPLE.CO.UK." })), "statement"},
 		{"in a superseding learning", supersede("L-t6w3j8", with(func(e *ledger.Entry) { e.Why = "Asked by " + address + "." })), "why"},
-		{"in the reason it ended", end("L-t6w3j8", ledger.Ended{On: today, Reason: address + " said it is done"}), "ended"},
+		{"in the reason it ended", end("L-t6w3j8", address+" said it is done"), "ended"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := newProject(t, base)

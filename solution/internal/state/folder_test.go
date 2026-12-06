@@ -837,3 +837,68 @@ func TestTheFolderIsNotAFolder(t *testing.T) {
 		})
 	}
 }
+
+// TestTips: state.json keeps, by learning id, the commit a branch was last
+// seen at. A value is a commit id as git prints it and nothing else; the
+// secret check does not read it, since it would take any commit id for a
+// random secret.
+func TestTips(t *testing.T) {
+	project := t.TempDir()
+	f, _ := folder(t, project)
+	ctx := t.Context()
+	sha1 := "33f08964dbfd413b453ae94e80954714190a02be"
+	sha256 := strings.Repeat("e3b0c442", 8)
+	if err := f.UpdateState(ctx, func(s *State) {
+		s.Tips["L-k7q2m9"] = sha1
+		s.Tips["L-b3x8tt"] = sha256
+	}); err != nil {
+		t.Fatalf("commit ids: %v", err)
+	}
+	got, err := f.State(ctx)
+	if err != nil || got.Tips["L-k7q2m9"] != sha1 || got.Tips["L-b3x8tt"] != sha256 {
+		t.Fatalf("State() = %v, %v", got.Tips, err)
+	}
+	statePath := filepath.Join(stateDir(project), "state.json")
+	before := read(t, statePath)
+	for _, tc := range []struct{ id, tip string }{
+		{"L-k7q2m9", "main"},
+		{"L-k7q2m9", strings.ToUpper(sha1)},
+		{"L-k7q2m9", sha1[:39]},
+		{"L-k7q2m9", sha1 + "0"},
+		{"L-k7q2m9", "ghp_" + sha1[:36]},
+		{"L-k7q2m9", ""},
+		{"two words", sha1},
+		{"../x", sha1},
+	} {
+		if err := f.UpdateState(ctx, func(s *State) { s.Tips[tc.id] = tc.tip }); !errors.Is(err, ErrID) {
+			t.Errorf("Tips[%q] = %q: got %v, want ErrID", tc.id, tc.tip, err)
+		}
+	}
+	if got := read(t, statePath); got != before {
+		t.Errorf("state.json changed:\n%s", got)
+	}
+	// A file that holds anything else there is reset when read.
+	if err := os.WriteFile(statePath, []byte(`{"tips":{"L-k7q2m9":"not a commit"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.State(ctx); err != nil || len(got.Tips) != 0 {
+		t.Errorf("a file with a tip that is no commit id: %v, %v", got.Tips, err)
+	}
+}
+
+// TestSessionEnded: a session keeps the ids of the learnings that ended
+// during it and that Claude has not been told of; they are ids.
+func TestSessionEnded(t *testing.T) {
+	project := t.TempDir()
+	f, _ := folder(t, project)
+	ctx := t.Context()
+	if err := f.UpdateSession(ctx, sessionID, func(s *Session) { s.Ended = []string{"L-k7q2m9"} }); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.Session(ctx, sessionID); err != nil || !slices.Equal(got.Ended, []string{"L-k7q2m9"}) {
+		t.Errorf("Session() = %v, %v", got.Ended, err)
+	}
+	if err := f.UpdateSession(ctx, sessionID, func(s *Session) { s.Ended = append(s.Ended, "two words") }); !errors.Is(err, ErrID) {
+		t.Errorf("an Ended that is no id: %v", err)
+	}
+}
