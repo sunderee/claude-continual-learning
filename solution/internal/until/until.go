@@ -44,6 +44,11 @@ type Result struct {
 // several times slower than the one it was measured on.
 const gitBudget = 250 * time.Millisecond
 
+// tipBudget is how long OwnTip may spend on git. It runs for a call of
+// remember, not in a hook, so it may wait longer than a check, but a git
+// that hangs still cannot hold the call up.
+const tipBudget = time.Second
+
 // Checker checks the end conditions of one project's learnings, against
 // the clock, the project's files and its git repository. It never runs
 // anything a learning holds: a branch, tag or path is only ever an
@@ -354,9 +359,11 @@ func (c *Checker) tip(ctx context.Context, name string) (string, error) {
 // OwnTip returns the commit the branch name is at in the git repository
 // of the folder project, when the branch has a commit of its own, outside
 // the default branch's history; else "". It is the commit a check keeps,
-// for a learning recorded now. environ is git's environment.
+// for a learning recorded now. environ is git's environment. It gives
+// git tipBudget.
 func OwnTip(ctx context.Context, project string, environ []string, name string) (string, error) {
 	c := New(project, environ, time.Now(), nil)
+	c.budget = tipBudget
 	ctx, cancel := c.gitContext(ctx)
 	defer cancel()
 	t, merged, r := c.locate(ctx, name)

@@ -535,7 +535,7 @@ func TestSlowGitIsCutOff(t *testing.T) {
 	}
 	start = time.Now()
 	tip, err := until.OwnTip(t.Context(), p.dir, p.env, "redesign")
-	if d := time.Since(start); d > 700*time.Millisecond || tip != "" || err == nil {
+	if d := time.Since(start); d > 1500*time.Millisecond || tip != "" || err == nil {
 		t.Errorf("OwnTip with a git that hangs: %q, %v, in %v", tip, err, d)
 	}
 }
