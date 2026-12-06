@@ -74,7 +74,7 @@ func TestReadOnly(t *testing.T) {
 			"Add":       add(temporal()),
 			"End":       end("L-a1b2c3", "a test ended it"),
 			"Supersede": supersede("L-a1b2c3", temporal()),
-			"SetGuard":  setGuard("L-a1b2c3", ledger.Guard{Mode: ledger.Remind}),
+			"SetGuard":  setGuard("L-a1b2c3", ledger.Remind),
 		} {
 			if _, err := op(t.Context(), newStore(dir, "L-d4e5f6")); err == nil {
 				t.Errorf("%s went through", name)

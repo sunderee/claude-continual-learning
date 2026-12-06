@@ -616,6 +616,7 @@ func FuzzBash(f *testing.F) {
 		"rm -f LEARNINGS.md", "echo x >> LEARNINGS.md", "cat <<EOF > x\nEOF\n",
 		"bash -c 'cd sub && rm ../LEARNINGS.md'", "git -C .. checkout .", "cp -t . a b",
 		"cd ~ && rm *", "sed -i -e x -- LEARNINGS.md", "mv -t", "cp", "dd of=", "cd '' ; rm x",
+		"continual-learning unblock L-npm001", "./bin/Continual-Learning end L-x why", "env X=1 continual-learning \\\nunblock L-x",
 	} {
 		f.Add(seed)
 	}

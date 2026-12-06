@@ -930,3 +930,26 @@ func TestParseErrorsWhole(t *testing.T) {
 		t.Errorf("a file with a bad line gave %v, want errors for its lines", err)
 	}
 }
+
+// TestMarkdown: one learning reads as the ledger writes it, and parses
+// back to itself inside a ledger.
+func TestMarkdown(t *testing.T) {
+	l, err := ledger.Parse([]byte(everyForm(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range l.Entries {
+		md := e.Markdown()
+		if !strings.HasPrefix(md, "### "+e.ID+" · "+string(e.Kind)+"\n"+e.Statement+"\n\n") || !strings.HasSuffix(md, "\n") {
+			t.Errorf("%s: %q", e.ID, md)
+		}
+		section := "## Active\n\n"
+		if !e.Ended.IsZero() {
+			section = "## Active\n\n## Ended\n\n"
+		}
+		back, err := ledger.Parse([]byte("# Learnings\n\n" + section + md))
+		if err != nil || len(back.Entries) != 1 || back.Entries[0].Markdown() != md {
+			t.Errorf("%s does not parse back: %v\n%s", e.ID, err, md)
+		}
+	}
+}

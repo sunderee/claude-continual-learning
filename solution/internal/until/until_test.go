@@ -69,7 +69,7 @@ func (p *project) checker(tips map[string]string) *until.Checker {
 // budget itself use ExpireGit, or until.New.
 func newChecker(dir string, env []string, now time.Time, tips map[string]string) *until.Checker {
 	c := until.New(dir, env, now, tips)
-	until.SetBudget(c, time.Minute)
+	c.SetBudget(time.Minute)
 	return c
 }
 
