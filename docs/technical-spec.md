@@ -226,7 +226,7 @@ All hooks are command hooks that run the launcher with the argument `hook`, with
 |---|---|
 | `SessionStart` | Evaluates end conditions and staleness. Injects the brief: what the ledger is, the names of the tools, the active project-wide learnings that are not in an instruction file, and notices (rules that ended, lines that look stale, parse errors). Runs again after compaction. |
 | `UserPromptSubmit` | Tells Claude, once, of the learnings that ended at a `Stop` of the session. Injects learnings scoped to a task the prompt mentions. Sets a per-session flag when the prompt has cues of a decision or correction, and adds a one-line nudge to record it. Stores no prompt text. |
-| `PreToolUse` | Stops the first shell command of a session that a command-scoped learning matches, with the learning as the reason. Guards: stop once with the reminder, or block. Refuses direct edits to the ledger and state folder, and shell commands that run the person-only CLI commands. Allows our own tools without a prompt. Refuses an edit to an instruction file whose new content contains a secret. "Protected files" says how. |
+| `PreToolUse` | Allows our own tools without a prompt. Refuses direct edits to the ledger and state folder, shell commands that run the person-only commands `end` and `unblock`, and an edit to an instruction file whose new content contains a secret: "Protected files" says how. Then the guards: stop once with the reminder, count a breach, or block ("Guards"). Then stops the first shell command of a session that a command-scoped learning without a guard matches, with the learning as the reason. |
 | `PostToolUse` | After a `Read`, `Edit`, `Write`, `MultiEdit` or `NotebookEdit` of a file under a scoped path, injects the learnings for that path once per session. After a shell command succeeds, notes it for lesson detection. After a call of `remember` that recorded a learning, clears the session's cue flag. |
 | `PostToolUseFailure` | Records the failed command and a checked excerpt of the error for this session. |
 | `Stop` | Checks the end conditions again when the last check was 10 minutes ago or more, and ends the learnings whose condition is met. If the prompt had decision cues and nothing was recorded, asks Claude once to record it or move on. If a failure was followed by a command that worked and no lesson exists, asks once the same way. Never asks when `stop_hook_active` is true. |
@@ -253,6 +253,8 @@ The program reads at most 4 MiB of an event. It refuses an event that is longer,
 
 There is no tool that lifts a block.
 
+`guard` takes `mode`, `remind` or `block`, and either `id`, the id of an active learning, or `instruction`, a rule quoted as it is written on one line of `CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md` or a `.md` file under `.claude/rules/`, outside fenced code. With `instruction` it also takes `applies_to`, what the guard checks, and optionally `why` and `said_by`. An active learning that says the same as the line, ignoring case, gets the guard; otherwise the line is recorded as a rule first, and its why, when none is given, names the file and line. The scope must be one a guard can check, as "Guards" says, or nothing is written. The store dates a block. No call of `guard` sets a blocked rule back to remind, `end` refuses to end a blocked learning, and `remember` refuses to supersede one: each says that only the person can lift a block, and how.
+
 `remember` takes `applies_to` and `until` in the forms the ledger writes, and forgives missing backticks and the letter case of the first word. A refused call names the argument and writes nothing. For a learning that ends when a branch is merged, `remember` also keeps the commit the branch is at, if git has the branch and it has a commit outside the default branch. `end` takes the id of an active learning and a reason. The store dates the end, and the reason passes the same checks as a learning's fields: one line of at most 500 characters, no email address and no secret. An unknown id points to `recall`, and an ended one says so. A secret in any argument refuses the whole call, and the error never holds the secret. The result gives the new id and asks Claude to mention the learning in one line. `recall` matches the words of its query as plain text, ignoring case, against everything a learning holds, ended ones included. The learnings that hold the most words come first, at most 20, and the result says how many more match. A path finds the learnings whose globs match it. A command finds those whose patterns match one of its simple commands, as `internal/shellcmd` splits it: a pattern matches a command that starts with its words, and its first word is compared by its last part, so `/usr/bin/npm install` matches `npm install`. With a path or a command, the result also counts the active learnings that apply everywhere, since they apply there too.
 
 The server is marked `alwaysLoad` in the plugin's `.mcp.json`, so the five descriptions are in Claude's context from the start of each session and Claude calls a tool without looking it up. The session waits for the server at startup, for at most its 30-second connect timeout. The program starts in milliseconds; a first run that downloads or builds the program has to fit in that time, or that session runs without the tools (#66). The session-start brief still names the tools and says when to use them.
@@ -265,7 +267,18 @@ The server reads one message per line, up to 4 MiB; a longer line is read to its
 
 ## Commands for the person
 
-`list`, `show <id>`, `end <id>`, `unblock <id>`, `doctor` and `version`. `doctor` validates the ledger, runs the audit and reports whether the program, git and the state folder are in order. A `PreToolUse` check refuses these commands when Claude tries to run `end` or `unblock` through its shell tool.
+The person runs these in a terminal, as `continual-learning <command>`, in the project's folder or any folder below it. The project is the nearest folder at or above the working folder that holds a `LEARNINGS.md`, or else the top of its git repository, or else the working folder.
+
+| Command | What it does |
+|---|---|
+| `list` | The active learnings, then the ended ones, each with its id, kind and statement, and a line with its scope, end condition, guard with its breach count, and end |
+| `show <id>` | One learning as the ledger writes it, with its breach and delivery counts |
+| `end <id> <reason>` | Ends a learning, a blocked one too, with the reason given, which passes the same checks as the `end` tool's |
+| `unblock <id>` | Sets a blocked guard back to remind, resets its breach count, and lets every session be reminded of it once more. It fails for a learning that is not blocked. |
+| `doctor` | Reports the program's version and path, git, the project, the ledger with each line it cannot read, and the state folder. Notes the references of active learnings and the lines of instruction files that look stale. |
+| `version` | Prints the release version |
+
+A command exits with 0 when it worked, 1 when it failed and 2 when it was called wrongly. `doctor` fails when the ledger cannot be read whole, git is not on the `PATH`, or the state folder is refused; stale references are notes. Claude may run `list`, `show`, `doctor` and `version` through its shell tool. The `PreToolUse` hook refuses a line that runs `end` or `unblock` ("Protected files"), since they end a learning and lift a block.
 
 ## Scope and delivery
 
@@ -279,7 +292,7 @@ Each learning reaches Claude by one route.
 
 Until the promotion to instruction files is built, every learning takes the hook route; project-wide ones are delivered at session start.
 
-The hook route differs by scope, because of when hook context arrives. A path-scoped learning is injected after Claude first reads or edits a matching file in a session. A task-scoped learning is injected with the prompt. A command-scoped learning has to arrive before the command, so the first matching call in a session is denied with the learning as the reason, and the repeat passes. That stop counts as a breach only when the learning carries a guard.
+The hook route differs by scope, because of when hook context arrives. A path-scoped learning is injected after Claude first reads or edits a matching file in a session. A task-scoped learning is injected with the prompt. A command-scoped learning has to arrive before the command, so the first matching call in a session is denied with the learning as the reason, and the repeat passes. A learning that carries a guard gets the guard's reminder instead, and there the repeat is a breach ("Guards").
 
 Path globs support `*`, `**` and `?`, are matched against paths relative to the project root, and can never match outside it. `**` spans any number of folders, none included; `*` and `?` stay inside one name; a glob that names a folder, with or without its trailing slash, holds everything under it. Letter case is ignored, as the disks of macOS ignore it. Unicode forms are compared as written: the standard library has no normalization, so a name typed with a composed é does not match one written as e and a combining accent. A file is matched by where it really is: a relative path is read from the folder the call was made in, and links are followed as far as they exist, each `..` taken after the link before it, as the system does. So a link into the project matches and a link out of it does not. The root is found among the folders that hold the file by what it is, not by how its name is written, so a link to it, or its name in another letter case on a disk that ignores case, still finds it.
 
@@ -329,15 +342,19 @@ The brief lists at most 10 notices and counts the rest. They come in this order:
 
 ## Guards
 
-A guard is a tool name plus a path glob or a command pattern.
+A guard sits on a rule whose scope code can check: command patterns, matched against each simple command of a Bash call as "Scope and delivery" says, or path globs, matched against the file a call of Edit, Write, MultiEdit or NotebookEdit changes. A rule that applies everywhere or to a task cannot have one, since only a model can judge it, and the `guard` tool says so. Nor can a pattern that would match every call, such as `*`, `**` or `/.*/`, or a regular expression that does not compile.
 
-1. In `remind` mode, the first matching call in a session is denied. The reason carries the rule, who set it, why, and what to do instead.
-2. If Claude repeats the call in that session, it runs, and the breach count goes up by one.
-3. With one breach on record, the guard switches to `block since <date>` in the ledger. Every later matching call is denied.
-4. The `guard` tool can switch a rule to block directly when the person reports that it keeps being broken.
-5. A block ends when the rule ends, when the person runs `unblock`, or when they edit the ledger by hand.
+1. In `remind` mode, the first matching call in a session is denied. The reason carries the rule, who said it and when, and why, and says that running the call again anyway breaks the rule and blocks it.
+2. If Claude makes a matching call again in that session, the hook lets it pass, and that is the breach: the count in `state.json` goes up by one. It counts in every permission mode, also when the person then refuses the call at a permission prompt, since Claude made it after the reminder.
+3. With one breach on record, the guard switches to `block since <date>` in the ledger, dated by the store. Every later matching call is denied, in every session and every permission mode, bypass included. The reason says that only the person can lift it.
+4. The `guard` tool attaches a guard, or switches one to block at once when the person reports that the rule keeps being broken.
+5. A block ends when the rule ends, when the person runs `continual-learning unblock`, or when they edit the ledger by hand.
 
-Matching text is a tripwire, not a boundary. The README will list the command shapes that are caught and the ones that are not, and both lists come from the adversarial test corpus.
+No tool lifts a block. Claude's tools refuse every route to it, as "Tools served to Claude" says, the hook refuses a shell line that runs `end` or `unblock`, and the ledger and the state folder are protected files.
+
+A call that a guard stops breaks no rule, so a call reminded of one rule is no breach of another it repeats. When the session file cannot be written, a guard reminds at every matching call and counts no breach, since it cannot tell a repeat. A learning that carries a guard reaches Claude through the guard, and the stop before a command is not given again for it.
+
+Matching text is a tripwire, not a boundary. `solution/cmd/continual-learning/testdata/guards.txtar` holds the adversarial corpus: calls a guard blocks, and calls it lets through, each with one line on why. With the scope corpus, `caught.txtar` and `missed.txtar`, it drives the tests, and the README's lists of what is caught and what is not come from the three.
 
 ## Learning from failures
 
@@ -384,6 +401,7 @@ The check does not catch these disguises, each an entry of the corpus:
 What it refuses:
 
 - Any change to `LEARNINGS.md` at the project's root, or to `.claude/continual-learning/` or anything in it, whatever the new text. The reason says that only the plugin's tools change the ledger, and names `remember`, `end` and `guard`. Reading stays allowed.
+- A shell line with a simple command that runs the program's `end` or `unblock`: a word holding `continual-learning`, in any letter case, followed later in the same command by `end` or `unblock`, wrappers such as `env` taken off. The reason says the commands are for the person, in their own terminal.
 - A change to an instruction file whose new text the secret check refuses: `content` for Write, `new_string` for Edit, each `new_string` for MultiEdit, `new_source` for NotebookEdit. An instruction file is `CLAUDE.md` or `CLAUDE.local.md` in any folder, or any file below a `.claude/rules/` folder. The reason names the layer and what the text looks like, never the value. When the check cannot run, such as with a `.env` file over 1 MiB, the change is refused: the check fails closed.
 
 How it reads a path:
@@ -467,7 +485,9 @@ GitHub Actions, using only actions published by GitHub and pinned to commit hash
 - While the repository is private, the download fails for everyone, and only a machine with Go gets the program.
 - A first download that takes longer than 30 seconds leaves that session without the tools (#66).
 - A squash-merged branch cannot be proven merged; the plugin asks.
-- Guards match text. A command built at run time, or hidden inside a script file, is not caught.
+- Guards match text. A command built at run time, an alias, or one run from a script file or a `package.json` script is not caught; the corpus lists the shapes.
+- A guard on paths sees only Edit, Write, MultiEdit and NotebookEdit. A shell command that writes the file, such as `echo x > src/gen/a.ts`, passes.
+- The refusal of `continual-learning end` and `unblock` reads text. A copy of the program under another name, an alias or a script that runs it passes, and a line that only mentions both words, such as `echo continual-learning end`, is refused.
 - High-entropy detection will sometimes refuse a harmless hash. The message says how to restate it.
 - The secret check misses the disguises listed under "Secret checks", and some random strings, at the rates measured there.
 - A `.env` file the program cannot read blocks every write until it can, since the secret check fails closed.
