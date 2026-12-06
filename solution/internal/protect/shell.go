@@ -69,18 +69,10 @@ func uses(c shellcmd.Command) (out []use, dir *shellcmd.Word) {
 	}
 	args := c.Args[1:]
 	switch name := c.Name(); {
-	case c.Args[0].Dynamic:
-		out = append(out, generic(args)...)
 	case readers[name]:
 	case name == "sed":
 		if sedInPlace(args) {
 			out = append(out, all(operands(args, set("-e", "-f", "-l", "--expression", "--file", "--line-length")), writes)...)
-		}
-	case name == "perl":
-		if code, inPlace := perlInPlace(args); inPlace {
-			out = append(out, all(code, writes)...)
-		} else {
-			out = append(out, generic(args)...)
 		}
 	case name == "awk" || name == "gawk" || name == "mawk" || name == "nawk":
 		if awkInPlace(args) {
@@ -111,6 +103,9 @@ func uses(c shellcmd.Command) (out []use, dir *shellcmd.Word) {
 	case name == "git":
 		return gitUses(args, out)
 	default:
+		// A command the check does not know, such as perl, which can open
+		// any file; or one whose name is made when it runs, for which Name
+		// is "".
 		out = append(out, generic(args)...)
 	}
 	return out, nil
@@ -129,15 +124,12 @@ func generic(args []shellcmd.Word) []use {
 	return out
 }
 
-// value returns the word for v, the part of a after its first =. Bash
-// expands a ~ there, in a word that looks like an assignment, such as
-// dd's of=~/x.
+// value returns the word for v, the part of a after its first =. The
+// shell expands no glob there, since it matches the whole word against
+// file names, but bash expands a ~ in a word that looks like an
+// assignment, such as dd's of=~/x.
 func value(a shellcmd.Word, v string) shellcmd.Word {
-	w := shellcmd.Word{Text: v, Dynamic: a.Dynamic, Home: v == "~" || strings.HasPrefix(v, "~/")}
-	if _, p, ok := strings.Cut(a.Pattern, "="); ok {
-		w.Pattern = p
-	}
-	return w
+	return shellcmd.Word{Text: v, Dynamic: a.Dynamic, Home: v == "~" || strings.HasPrefix(v, "~/")}
 }
 
 func all(words []shellcmd.Word, h how) []use {
@@ -212,34 +204,6 @@ func sedInPlace(args []shellcmd.Word) bool {
 	return false
 }
 
-// perlInPlace reports whether perl's arguments ask it to change its files,
-// and returns the words that may name them.
-func perlInPlace(args []shellcmd.Word) (files []shellcmd.Word, inPlace bool) {
-	for i := 0; i < len(args); i++ {
-		t := args[i].Text
-		if t == "--" {
-			return append(files, args[i+1:]...), inPlace
-		}
-		if !strings.HasPrefix(t, "-") || t == "-" || strings.HasPrefix(t, "--") {
-			files = append(files, args[i])
-			continue
-		}
-		for j, l := range t[1:] {
-			if l == 'i' {
-				inPlace = true
-				break // the rest is the suffix for the backup
-			}
-			if strings.ContainsRune("eEIMmFdDxlC0", l) {
-				if (l == 'e' || l == 'E') && j == len(t)-2 {
-					i++ // the program is the next word
-				}
-				break
-			}
-		}
-	}
-	return files, inPlace
-}
-
 // awkInPlace reports whether awk's arguments load gawk's inplace library.
 func awkInPlace(args []shellcmd.Word) bool {
 	for i, a := range args {
@@ -298,14 +262,22 @@ func copies(name string, args []shellcmd.Word, sources how) []use {
 }
 
 // inside returns the word for the file src would become inside the
-// folder dir.
+// folder dir. A src named when the command runs still has a known last
+// name, as in "$d/LEARNINGS.md", when that name holds no expansion; a *,
+// ? or [ in it is then taken for a glob.
 func inside(dir, src shellcmd.Word) (shellcmd.Word, bool) {
-	if dir.Dynamic || src.Dynamic {
+	if dir.Dynamic {
 		return shellcmd.Word{}, false
 	}
 	base := path.Base(strings.TrimRight(src.Text, "/"))
+	if src.Dynamic && strings.ContainsAny(base, "$`{}()~") {
+		return shellcmd.Word{}, false
+	}
 	w := shellcmd.Word{Text: strings.TrimRight(dir.Text, "/") + "/" + base, Home: dir.Home}
-	if src.Pattern != "" || dir.Pattern != "" {
+	switch {
+	case src.Dynamic && strings.ContainsAny(base, "*?["):
+		w.Pattern = strings.TrimRight(patternOf(dir), "/") + "/" + base
+	case src.Pattern != "" || dir.Pattern != "":
 		w.Pattern = strings.TrimRight(patternOf(dir), "/") + "/" + path.Base(strings.TrimRight(patternOf(src), "/"))
 	}
 	return w, true
@@ -332,7 +304,8 @@ func escapeMeta(s string) string {
 }
 
 // findUses returns the uses of a find command: the folders it starts
-// from, when it deletes or runs a command on what it finds; the files it
+// from, the words before its first option, when it deletes or runs a
+// command on what it finds; the files it
 // prints to; and the uses of each command it runs, read as if it ran in
 // the folder find runs in. -execdir runs its command in the folder of each
 // file found, which the check does not know.
@@ -343,7 +316,7 @@ func findUses(args []shellcmd.Word) []use {
 	expr := false
 	for i := 0; i < len(args); i++ {
 		t := args[i].Text
-		if !expr && (strings.HasPrefix(t, "-") || t == "(" || t == "!" || t == ",") {
+		if !expr && strings.HasPrefix(t, "-") {
 			expr = true
 		}
 		if !expr {
