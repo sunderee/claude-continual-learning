@@ -23,6 +23,7 @@ Use date-fns for dates, not moment.js.
 - Said by: Ana
 - Recorded by: Sam
 - On: 2026-12-05
+- Lives in: `CLAUDE.md` since 2026-12-06
 
 ### L-p4n8r2 · lesson
 Run the tests with `pnpm test`, not `npm test`.

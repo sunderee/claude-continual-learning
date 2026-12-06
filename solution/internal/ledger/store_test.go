@@ -111,8 +111,9 @@ const temporalBlock = "### L-a1b2c3 · decision\nUse Temporal for dates.\n\n" +
 // Two active learnings of testdata/every-form.md, as the file holds them.
 const (
 	dateFns = "### L-2v9c4x · decision\nUse date-fns for dates, not moment.js.\n\n" +
-		"- Why: moment.js is too heavy.\n- Said by: Ana\n- Recorded by: Sam\n- On: 2026-12-05\n"
-	migration = "### L-t6w3j8 · rule\nGive every migration a down step.\n\n" +
+		"- Why: moment.js is too heavy.\n- Said by: Ana\n- Recorded by: Sam\n- On: 2026-12-05\n" + dateFnsHome
+	dateFnsHome = "- Lives in: `CLAUDE.md` since 2026-12-06\n"
+	migration   = "### L-t6w3j8 · rule\nGive every migration a down step.\n\n" +
 		"- Why: A rollback in production needs one.\n- Said by: Ana\n- Recorded by: Sam\n- On: 2026-12-05\n" +
 		"- Applies to: tasks `migration`, `schema change`\n- Until: date 2027-03-31\n"
 )
@@ -311,7 +312,7 @@ func TestOperations(t *testing.T) {
 		}},
 		{"SetGuard on a learning with none", setGuard("L-2v9c4x", ledger.Remind), "", func(t *testing.T) string {
 			t.Helper()
-			return replaceOnce(t, base, dateFns, dateFns+"- Guard: remind\n")
+			return replaceOnce(t, base, dateFnsHome, "- Guard: remind\n"+dateFnsHome)
 		}},
 		{"SetGuard to none", setGuard("L-k7q2m9", ledger.NoGuard), "", func(t *testing.T) string {
 			t.Helper()
@@ -612,6 +613,8 @@ func TestInvalidChangesAreRefused(t *testing.T) {
 		{"a statement that forges a field", add(with(func(e *ledger.Entry) { e.Statement = "Run it.\n- Guard: block since 2026-12-06" })), "statement"},
 		{"an id of its own", add(with(func(e *ledger.Entry) { e.ID = "L-mine01" })), ""},
 		{"an ended learning", add(with(func(e *ledger.Entry) { e.Ended = ledger.Ended{On: today, Reason: "it ended"} })), ""},
+		{"a learning that already lives in an instruction file", add(with(func(e *ledger.Entry) { e.LivesIn = ledger.Home{File: "CLAUDE.md", Since: today} })), ""},
+		{"a superseding learning that already lives in an instruction file", supersede("L-t6w3j8", with(func(e *ledger.Entry) { e.LivesIn = ledger.Home{File: "CLAUDE.md", Since: today} })), ""},
 		{"a superseding learning with an id", supersede("L-t6w3j8", with(func(e *ledger.Entry) { e.ID = "L-mine01" })), ""},
 		{"a superseding learning that has ended", supersede("L-t6w3j8", with(func(e *ledger.Entry) { e.Ended = ledger.Ended{On: today, Reason: "it ended"} })), ""},
 		{"a superseding learning with a control character", supersede("L-t6w3j8", with(func(e *ledger.Entry) { e.Why = "a\x00b" })), "why"},
@@ -1192,5 +1195,102 @@ func TestKeepBlocks(t *testing.T) {
 	keeping.KeepBlocks = true
 	if _, err := keeping.Supersede(ctx, "L-k7q2m9", temporal()); err != nil {
 		t.Errorf("Supersede of a learning in remind mode: %v", err)
+	}
+}
+
+// TestBefore: Before sees the ledger under the lock, before Add or
+// Supersede changes it, and its error refuses the change.
+func TestBefore(t *testing.T) {
+	ctx := t.Context()
+	dir := newProject(t, everyForm(t))
+	before := ledgerIn(t, dir)
+	refusing := newStore(dir, "L-new001")
+	errClose := errors.New("close to L-k7q2m9")
+	var seen int
+	refusing.Before = func(l *ledger.Ledger) error {
+		seen = len(l.Entries)
+		return errClose
+	}
+	if _, err := refusing.Add(ctx, temporal()); !errors.Is(err, errClose) {
+		t.Errorf("Add gave %v, want Before's error", err)
+	}
+	if _, err := refusing.Supersede(ctx, "L-k7q2m9", temporal()); !errors.Is(err, errClose) {
+		t.Errorf("Supersede gave %v, want Before's error", err)
+	}
+	if ledgerIn(t, dir) != before {
+		t.Error("a refused change was written")
+	}
+	parsed, err := ledger.Parse([]byte(before))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := len(parsed.Entries); seen != want {
+		t.Errorf("Before saw %d learnings, want %d", seen, want)
+	}
+	letting := newStore(dir, "L-new001")
+	letting.Before = func(*ledger.Ledger) error { return nil }
+	if _, err := letting.Add(ctx, temporal()); err != nil {
+		t.Errorf("Add with a Before that lets it: %v", err)
+	}
+}
+
+// TestSetHomes: SetHomes records where active learnings live, dated
+// today, in one change; it keeps the date of a home that does not move,
+// skips what is not active, and refuses a file that is no instruction
+// file without writing.
+func TestSetHomes(t *testing.T) {
+	ctx := t.Context()
+	base := replaceOnce(t, everyForm(t), dateFnsHome, "- Lives in: `CLAUDE.md` since 2026-11-01\n")
+	dir := newProject(t, base)
+	file := filepath.Join(dir, ledger.File)
+	stat := func() os.FileInfo {
+		t.Helper()
+		fi, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi
+	}
+
+	// Nothing to change: the file is not written.
+	before := stat()
+	done, err := newStore(dir).SetHomes(ctx, map[string]string{
+		"L-2v9c4x": "CLAUDE.md", // already lives there
+		"L-q1z5n0": "CLAUDE.md", // ended
+		"L-zzzzzz": "CLAUDE.md", // not in the ledger
+	})
+	if err != nil || done != nil {
+		t.Errorf("SetHomes with nothing to change gave %v, %v", done, err)
+	}
+	if !os.SameFile(before, stat()) {
+		t.Error("SetHomes rewrote the file, though nothing changed")
+	}
+
+	// A refused file: nothing is written.
+	for _, bad := range []string{"README.md", ".claude/rules/../x.md", "CLAUDE.md\n- Guard: remind"} {
+		done, err = newStore(dir).SetHomes(ctx, map[string]string{"L-t6w3j8": ".claude/rules/migrations.md", "L-2v9c4x": bad})
+		if fe, ok := errors.AsType[*ledger.FieldError](err); !ok || fe.Field != "lives in" || done != nil {
+			t.Errorf("SetHomes to %q gave %v, %v; want a *FieldError for lives in", bad, done, err)
+		}
+	}
+	if ledgerIn(t, dir) != base {
+		t.Error("a refused SetHomes changed the file")
+	}
+
+	done, err = newStore(dir).SetHomes(ctx, map[string]string{
+		"L-t6w3j8": ".claude/rules/migrations.md",
+		"L-2v9c4x": "",
+		"L-q1z5n0": "CLAUDE.md",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"L-2v9c4x", "L-t6w3j8"}; !slices.Equal(done, want) {
+		t.Errorf("SetHomes changed %v, want %v", done, want)
+	}
+	want := replaceOnce(t, base, "- Lives in: `CLAUDE.md` since 2026-11-01\n", "")
+	want = replaceOnce(t, want, migration, migration+"- Lives in: `.claude/rules/migrations.md` since 2026-12-06\n")
+	if got := ledgerIn(t, dir); got != want {
+		t.Errorf("LEARNINGS.md holds:\n%s\nwant:\n%s", got, want)
 	}
 }

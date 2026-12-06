@@ -314,8 +314,70 @@ type Entry struct {
 	Guard Guard
 	// Refs are files and commands it mentions, as written.
 	Refs []string
+	// LivesIn is the instruction file that holds it, which Claude Code
+	// loads itself, so the plugin does not deliver it. The zero Home is
+	// the ledger alone.
+	LivesIn Home
 	// Ended is when it ended and why. The zero Ended is an active learning.
 	Ended Ended
+}
+
+// Home is the instruction file a learning lives in, and since when.
+type Home struct {
+	// File is the file, relative to the project's root: CLAUDE.md,
+	// CLAUDE.local.md, .claude/CLAUDE.md or a .md file under
+	// .claude/rules/.
+	File  string
+	Since Date
+}
+
+// IsZero reports whether h is no home: the learning lives in the ledger
+// alone.
+func (h Home) IsZero() bool { return h == Home{} }
+
+// String returns the home as the ledger writes it, as
+// `CLAUDE.md` since 2026-12-06.
+func (h Home) String() string {
+	if h.IsZero() {
+		return ""
+	}
+	return "`" + h.File + "` since " + h.Since.String()
+}
+
+var errHome = errors.New("must be an instruction file in backticks and the date since it is there, as `CLAUDE.md` since 2026-12-06; " +
+	"the file is CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md or a .md file under .claude/rules/")
+
+func (h Home) check() error {
+	switch {
+	case h.IsZero():
+		return nil
+	case !IsInstructionFile(h.File):
+		return errHome
+	case !h.Since.valid():
+		return errNotDate
+	}
+	return checkItem(h.File)
+}
+
+// IsInstructionFile reports whether name, a path relative to the
+// project's root written with /, is an instruction file a learning can
+// live in: CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md, or a .md file
+// under .claude/rules/.
+func IsInstructionFile(name string) bool {
+	switch name {
+	case "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md":
+		return true
+	}
+	rest, ok := strings.CutPrefix(name, ".claude/rules/")
+	if !ok || !strings.HasSuffix(rest, ".md") || strings.ContainsAny(rest, "\\`") {
+		return false
+	}
+	for part := range strings.SplitSeq(rest, "/") {
+		if part == "" || part == "." || part == ".." || part == ".md" {
+			return false
+		}
+	}
+	return true
 }
 
 // FieldError is the error for a field that the ledger cannot hold as it
@@ -354,6 +416,7 @@ func (e *Entry) Validate() error {
 		{"until", e.Until.check},
 		{"guard", e.Guard.check},
 		{"refs", func() error { return checkRefs(e.Refs) }},
+		{"lives in", e.LivesIn.check},
 		{"ended", func() error {
 			if e.Ended.IsZero() {
 				return nil
@@ -367,6 +430,29 @@ func (e *Entry) Validate() error {
 		}
 	}
 	return nil
+}
+
+// IsID reports whether s is an id, as L-k7q2m9 is.
+func IsID(s string) bool { return idPattern.MatchString(s) }
+
+// idInText finds an id inside a text, as a word of its own.
+var idInText = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(L-[a-z0-9]{6})(?:$|[^A-Za-z0-9_-])`)
+
+// IDsIn returns the ids that text holds as words of their own, such as
+// the L-k7q2m9 of "Use pnpm. (L-k7q2m9)", in order, each once.
+func IDsIn(text string) []string {
+	var out []string
+	for i := 0; i < len(text); {
+		m := idInText.FindStringSubmatchIndex(text[i:])
+		if m == nil {
+			break
+		}
+		if id := text[i+m[2] : i+m[3]]; !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+		i += m[3]
+	}
+	return out
 }
 
 func checkID(id string) error {

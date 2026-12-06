@@ -3,6 +3,7 @@ package stale_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -298,8 +299,10 @@ func TestPathOf(t *testing.T) {
 func TestFindLine(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, map[string]string{
-		"CLAUDE.md":            "# Shop\n\n- Never run `npm publish` by hand.\n1. Use pnpm.\n\n```\n- Never run `make clean`.\n```\n",
-		".claude/rules/api.md": "Validate bodies   with zod.\n",
+		"CLAUDE.md":             "# Shop\n\n- Never run `npm publish` by hand.\n1. Use pnpm.\n\n```\n- Never run `make clean`.\n```\n",
+		".claude/rules/api.md":  "Validate bodies   with zod.\n",
+		".claude/rules/web.md":  "---\npaths:\n  - \"src/web/**\"\n---\n\n- Use the design tokens.\n---\nlast",
+		".claude/rules/open.md": "---\nnot closed\n",
 	})
 	p, err := stale.Open(dir)
 	if err != nil {
@@ -324,5 +327,32 @@ func TestFindLine(t *testing.T) {
 		if got != tc.want || ok != tc.ok {
 			t.Errorf("FindLine(%q) = %+v, %v; want %+v, %v", tc.text, got, ok, tc.want, tc.ok)
 		}
+	}
+	// Lines gives every line that says something, outside fenced code and
+	// frontmatter. A file whose first line is --- with no line to close it
+	// has no frontmatter.
+	want := []stale.Line{
+		{File: ".claude/rules/api.md", Number: 1, Text: "Validate bodies with zod."},
+		{File: ".claude/rules/open.md", Number: 1, Text: "---"},
+		{File: ".claude/rules/open.md", Number: 2, Text: "not closed"},
+		{File: ".claude/rules/web.md", Number: 6, Text: "Use the design tokens."},
+		{File: ".claude/rules/web.md", Number: 7, Text: "---"},
+		{File: ".claude/rules/web.md", Number: 8, Text: "last"},
+		{File: "CLAUDE.md", Number: 1, Text: "# Shop"},
+		{File: "CLAUDE.md", Number: 3, Text: "Never run `npm publish` by hand."},
+		{File: "CLAUDE.md", Number: 4, Text: "Use pnpm."},
+	}
+	if got := slices.Collect(p.Lines()); !slices.Equal(got, want) {
+		t.Errorf("Lines() = %+v, want %+v", got, want)
+	}
+	// Files counts every line, a last one without a line break included.
+	files := []stale.File{
+		{Name: ".claude/rules/api.md", Lines: 1},
+		{Name: ".claude/rules/open.md", Lines: 2},
+		{Name: ".claude/rules/web.md", Lines: 8},
+		{Name: "CLAUDE.md", Lines: 8},
+	}
+	if got := p.Files(); !slices.Equal(got, files) {
+		t.Errorf("Files() = %+v, want %+v", got, files)
 	}
 }
