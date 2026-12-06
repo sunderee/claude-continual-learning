@@ -434,24 +434,23 @@ func TestSplitDepth(t *testing.T) {
 // Every word counts: arguments, redirection targets, here-document
 // delimiters, and the words of nested scripts and here-document bodies.
 func TestSplitTooLong(t *testing.T) {
-	many := func(s string, n int) string { return strings.Repeat(s, n) }
 	tests := []struct {
 		name    string
 		line    string
 		tooLong bool
 		before  int // commands given before the one marked TooLong, or in all
 	}{
-		{"MaxWords words", "rm" + many(" x", shellcmd.MaxWords-1), false, 1},
-		{"one word more", "rm" + many(" x", shellcmd.MaxWords), true, 0},
-		{"over many commands", many("rm x; ", shellcmd.MaxWords/2) + "rm y", true, shellcmd.MaxWords / 2},
-		{"redirections", many("> x ", shellcmd.MaxWords+1), true, 0},
-		{"here-documents", many("cat <<A ", shellcmd.MaxWords/2+1) + "\n", true, 0},
-		{"in bash -c", "bash -c 'rm" + many(" x", shellcmd.MaxWords) + "'", true, 1},
-		{"in eval", "eval rm" + many(" x", shellcmd.MaxWords/2), true, 1},
-		{"in a substitution", "echo $(rm" + many(" x", shellcmd.MaxWords) + ")", true, 0},
-		{"in a here-document body", "cat <<A\n$(rm" + many(" x", shellcmd.MaxWords) + ")\nA\n", true, 0},
-		{"a quoted here-document body", "cat <<'A'\n$(rm" + many(" x", shellcmd.MaxWords) + ")\nA\n", false, 1},
-		{"in quotes, one word", "rm '" + many(" x", shellcmd.MaxWords) + "'", false, 1},
+		{"MaxWords words", "rm" + strings.Repeat(" x", shellcmd.MaxWords-1), false, 1},
+		{"one word more", "rm" + strings.Repeat(" x", shellcmd.MaxWords), true, 0},
+		{"over many commands", strings.Repeat("rm x; ", shellcmd.MaxWords/2) + "rm y", true, shellcmd.MaxWords / 2},
+		{"redirections", strings.Repeat("> x ", shellcmd.MaxWords+1), true, 0},
+		{"here-documents", strings.Repeat("cat <<A ", shellcmd.MaxWords/2+1) + "\n", true, 0},
+		{"in bash -c", "bash -c 'rm" + strings.Repeat(" x", shellcmd.MaxWords) + "'", true, 1},
+		{"in eval", "eval rm" + strings.Repeat(" x", shellcmd.MaxWords/2), true, 1},
+		{"in a substitution", "echo $(rm" + strings.Repeat(" x", shellcmd.MaxWords) + ")", true, 0},
+		{"in a here-document body", "cat <<A\n$(rm" + strings.Repeat(" x", shellcmd.MaxWords) + ")\nA\n", true, 0},
+		{"a quoted here-document body", "cat <<'A'\n$(rm" + strings.Repeat(" x", shellcmd.MaxWords) + ")\nA\n", false, 1},
+		{"in quotes, one word", "rm '" + strings.Repeat(" x", shellcmd.MaxWords) + "'", false, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -486,7 +485,7 @@ func TestSplitTooLong(t *testing.T) {
 	}
 
 	// A caller that stops before the limit is not told about it.
-	for c := range shellcmd.Split("rm x;" + many(" y", shellcmd.MaxWords)) {
+	for c := range shellcmd.Split("rm x;" + strings.Repeat(" y", shellcmd.MaxWords)) {
 		if c.TooLong {
 			t.Error("Split marked a command TooLong before the limit")
 		}

@@ -404,7 +404,7 @@ func (c *Checker) checkBash(command, cwd string) string {
 	var instruction string // an instruction file the command writes
 	commands, words := 0, 0
 	for cmd := range shellcmd.Split(command) {
-		if commands++; commands > maxCommands {
+		if commands++; commands > maxCommands || cmd.TooLong {
 			return tooLong
 		}
 		us, gitDir := uses(cmd)

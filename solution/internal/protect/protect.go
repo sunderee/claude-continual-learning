@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/scrub"
+	"github.com/sunderee/claude-continual-learning/solution/internal/shellcmd"
 	"github.com/sunderee/claude-continual-learning/solution/internal/tools"
 )
 
@@ -187,6 +188,6 @@ var (
 	shellAboveReason  = "This command would remove or move a folder that holds LEARNINGS.md or .claude/continual-learning/. " +
 		"Name the files you mean instead. " + ledgerReason
 	tooLong = fmt.Sprintf("This command is too long for the continual-learning plugin to check that it leaves LEARNINGS.md "+
-		"and .claude/continual-learning/ alone: it has more than %d commands or %d file names, or one command comes after "+
-		"more than %d changes of folder. Run it as shorter commands.", maxCommands, maxWords, maxDirs)
+		"and .claude/continual-learning/ alone: it has more than %d commands, %d file names or %d words, or one command "+
+		"comes after more than %d changes of folder. Run it as shorter commands.", maxCommands, maxWords, shellcmd.MaxWords, maxDirs)
 )

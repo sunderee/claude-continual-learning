@@ -11,6 +11,12 @@ import (
 // Commands nested deeper are not read.
 const MaxDepth = 8
 
+// MaxWords is how many words Split reads in a line: its arguments and
+// redirection targets, here-document delimiters, and the words of nested
+// scripts and of here-document bodies. Past it, Split gives one command
+// marked TooLong and stops, so that no line takes it long to read.
+const MaxWords = 100_000
+
 // nestedBudget is how many bytes of nested scripts Split reads beyond the
 // length of the line: enough for any command a person writes, and too few
 // for a line built to make it read the same text again and again.
@@ -53,6 +59,10 @@ type Command struct {
 	// command, in order, each relative to the one before. A dynamic word
 	// stands for a folder Split cannot know, such as cd - or popd.
 	Dirs []Word
+	// TooLong marks the last command of a line of more than MaxWords
+	// words. It holds nothing else: Split did not read the rest, and a
+	// caller that must see every command cannot know what the line does.
+	TooLong bool
 }
 
 // Name returns the command's name: the last element of its first word,
@@ -78,9 +88,9 @@ func (c Command) Name() string {
 // expands nothing but ~ and the scripts it reads.
 func Split(line string) iter.Seq[Command] {
 	return func(yield func(Command) bool) {
-		budget := len(line) + nestedBudget
+		budget, words := len(line)+nestedBudget, MaxWords
 		stop := false
-		p := &parser{src: line, yield: yield, stop: &stop, budget: &budget}
+		p := &parser{src: line, yield: yield, stop: &stop, budget: &budget, words: &words}
 		p.list(false)
 	}
 }
@@ -94,6 +104,7 @@ type parser struct {
 	// budget is how many more bytes of nested scripts may be read, so that
 	// no line makes Split read much more than the line itself.
 	budget *int
+	words  *int // how many more words may be read
 	dirs   []Word
 	// caseDepth counts the case commands open, inside which a ) ends a
 	// pattern rather than a subshell.
@@ -144,6 +155,9 @@ func (p *parser) simple() (args []Word, redirects []Redirect, end token) {
 		t := p.next()
 		switch t.kind {
 		case tWord:
+			if !p.count() {
+				return nil, nil, token{kind: tEOF}
+			}
 			args = append(args, t.word)
 		case tRedirect:
 			// A target written as a number before a redirection, as in
@@ -151,6 +165,9 @@ func (p *parser) simple() (args []Word, redirects []Redirect, end token) {
 			target := p.next()
 			if target.kind != tWord {
 				return args, redirects, target // the redirection has no target
+			}
+			if !p.count() {
+				return nil, nil, token{kind: tEOF}
 			}
 			if r, ok := p.redirect(t.op, target.word, target.quoted); ok {
 				redirects = append(redirects, r)
@@ -161,6 +178,20 @@ func (p *parser) simple() (args []Word, redirects []Redirect, end token) {
 			return args, redirects, t
 		}
 	}
+}
+
+// count counts one more word read. Past MaxWords, it gives the caller a
+// command marked TooLong, stops Split and returns false.
+func (p *parser) count() bool {
+	if *p.words > 0 {
+		*p.words--
+		return true
+	}
+	if !*p.stop {
+		*p.stop = true
+		p.yield(Command{TooLong: true})
+	}
+	return false
 }
 
 // redirect returns the redirection op makes to target, if it is to a file.
@@ -261,7 +292,7 @@ func (p *parser) nested(script string, dirs []Word, shared bool) {
 		return
 	}
 	*p.budget -= len(script)
-	q := &parser{src: script, depth: p.depth + 1, yield: p.yield, stop: p.stop, budget: p.budget, dirs: slices.Clone(dirs)}
+	q := &parser{src: script, depth: p.depth + 1, yield: p.yield, stop: p.stop, budget: p.budget, words: p.words, dirs: slices.Clone(dirs)}
 	q.list(false)
 	if shared {
 		p.dirs = q.dirs

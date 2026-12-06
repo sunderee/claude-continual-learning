@@ -132,7 +132,7 @@ func (p *parser) readHeredocs() {
 // body of a here-document: those of its $( ) and backticks, and of the
 // substitutions inside its ${ } and $(( )). A \ escapes what follows it.
 func (p *parser) heredocBody(body string) {
-	q := &parser{src: body, depth: p.depth, yield: p.yield, stop: p.stop, budget: p.budget, dirs: p.dirs}
+	q := &parser{src: body, depth: p.depth, yield: p.yield, stop: p.stop, budget: p.budget, words: p.words, dirs: p.dirs}
 	var b builder
 	for q.pos < len(q.src) && !*q.stop {
 		switch q.src[q.pos] {
