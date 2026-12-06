@@ -404,8 +404,8 @@ func TestSplitDepth(t *testing.T) {
 		t.Errorf("Split did not follow four levels of $( ): %q", renderAll(got))
 	}
 	// A nested script as long as the line is read.
-	line = "bash -c 'echo " + strings.Repeat("a", 100<<10) + "; rm x'"
-	if got := shellcmd.Split(line); !contains(got, "rm x") {
+	line = "bash -c 'echo " + strings.Repeat("a", 100<<10) + "; rm y'"
+	if got := shellcmd.Split(line); !contains(got, "rm y") {
 		t.Error("Split did not read a script of 100 KiB in a line of 100 KiB")
 	}
 	// Deeper nesting is not followed.

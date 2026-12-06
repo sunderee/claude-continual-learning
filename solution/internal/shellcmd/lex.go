@@ -502,10 +502,11 @@ func (p *parser) skipParens(depth int) {
 	}
 }
 
-// skipExpansion moves past the close that brings depth open brackets to
-// none, in a ${ } or a $(( )), and takes the commands of the $( ) and
-// backticks inside, which the shell runs. A \ escapes what follows it.
-func (p *parser) skipExpansion(open, close byte, depth int) {
+// skipExpansion moves past the right bracket that brings depth open
+// brackets to none, in a ${ } or a $(( )), and takes the commands of the
+// $( ) and backticks inside, which the shell runs. A \ escapes what
+// follows it.
+func (p *parser) skipExpansion(left, right byte, depth int) {
 	for p.pos < len(p.src) && depth > 0 {
 		switch c := p.src[p.pos]; {
 		case c == '\\':
@@ -519,9 +520,9 @@ func (p *parser) skipExpansion(open, close byte, depth int) {
 			var b builder
 			p.backticks(&b)
 			continue
-		case c == open:
+		case c == left:
 			depth++
-		case c == close:
+		case c == right:
 			depth--
 		}
 		p.pos++
