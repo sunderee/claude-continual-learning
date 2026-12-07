@@ -1148,7 +1148,7 @@ func slowly(serve func(http.ResponseWriter, *http.Request)) func(http.ResponseWr
 
 // lockBy puts in the cache the lock of a launcher with process id pid,
 // made age ago.
-func (w *world) lockBy(pid int, age time.Duration) string {
+func (w *world) lockBy(pid int, age time.Duration) {
 	w.t.Helper()
 	lock := filepath.Join(w.cacheDir(), ".lock")
 	if err := os.MkdirAll(lock, 0o750); err != nil {
@@ -1161,7 +1161,6 @@ func (w *world) lockBy(pid int, age time.Duration) string {
 	if err := os.Chtimes(lock, then, then); err != nil {
 		w.t.Fatal(err)
 	}
-	return lock
 }
 
 // TestLauncherRace: launchers that start together on a first run share one
@@ -1317,12 +1316,12 @@ func TestLauncherLeavesALockItCannotRemove(t *testing.T) {
 		t.Run(filepath.Base(shell), func(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t, shell, "curl", "shasum", "sleep")
-			dead := exec.Command("true")
+			dead := exec.CommandContext(t.Context(), "true")
 			if err := dead.Run(); err != nil {
 				t.Fatal(err)
 			}
 			w.lockBy(dead.Process.Pid, 0)
-			if err := os.Chmod(w.cacheDir(), 0o500); err != nil {
+			if err := os.Chmod(w.cacheDir(), 0o500); err != nil { //nolint:gosec // G302: a folder the test made, which nothing may change
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.Chmod(w.cacheDir(), 0o700) }) //nolint:gosec // G302: a folder the test made
