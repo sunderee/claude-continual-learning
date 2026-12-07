@@ -1134,14 +1134,46 @@ func TestLauncherRemovesALeftPartialFile(t *testing.T) {
 	}
 }
 
-// TestLauncherRace: launchers that start together on a first run all run
-// the program, and leave one binary and nothing else.
+// slowly answers each request after a second, so that launchers started
+// together all find the first one's download in progress.
+func slowly(serve func(http.ResponseWriter, *http.Request)) func(http.ResponseWriter, *http.Request) {
+	return func(rw http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(time.Second):
+			serve(rw, r)
+		case <-r.Context().Done():
+		}
+	}
+}
+
+// lockBy puts in the cache the lock of a launcher with process id pid,
+// made age ago.
+func (w *world) lockBy(pid int, age time.Duration) string {
+	w.t.Helper()
+	lock := filepath.Join(w.cacheDir(), ".lock")
+	if err := os.MkdirAll(lock, 0o750); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lock, "pid"), []byte(fmt.Sprintln(pid)), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+	then := time.Now().Add(-age)
+	if err := os.Chtimes(lock, then, then); err != nil {
+		w.t.Fatal(err)
+	}
+	return lock
+}
+
+// TestLauncherRace: launchers that start together on a first run share one
+// download (#89), all run the program, and leave one binary and nothing
+// else.
 func TestLauncherRace(t *testing.T) {
 	t.Parallel()
 	for _, shell := range shells(t) {
 		t.Run(filepath.Base(shell), func(t *testing.T) {
 			t.Parallel()
-			w := newWorld(t, shell, "curl", "shasum")
+			w := newWorld(t, shell, "curl", "shasum", "sleep")
+			w.setServe(slowly(w.release(fakeProgram)))
 			results := make([]launched, 8)
 			var wg sync.WaitGroup
 			for i := range results {
@@ -1153,6 +1185,178 @@ func TestLauncherRace(t *testing.T) {
 			}
 			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
 				t.Errorf("the cache holds %q, want only %s", got, hostAsset)
+			}
+			if got := w.requested(); len(got) != 1 {
+				t.Errorf("the launchers downloaded %d times, want once: %q", len(got), got)
+			}
+		})
+	}
+}
+
+// TestLauncherSharesAFailure (#89): when the download that launchers
+// started together share fails, they all give up with its reason, and
+// none tries again.
+func TestLauncherSharesAFailure(t *testing.T) {
+	t.Parallel()
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "curl", "shasum", "sleep")
+			w.setServe(slowly(http.NotFound))
+			results := make([]launched, 4)
+			var wg sync.WaitGroup
+			for i := range results {
+				wg.Go(func() { results[i] = w.run("", "hook") })
+			}
+			wg.Wait()
+			for _, res := range results {
+				w.wantInactive(res, "the download of "+hostAsset+" "+testVersion+" failed")
+			}
+			if got := w.cached(); !slices.Equal(got, []string{"failed"}) {
+				t.Errorf("the cache holds %q, want only the failure", got)
+			}
+			if got := w.requested(); len(got) != 1 {
+				t.Errorf("the launchers downloaded %d times, want once: %q", len(got), got)
+			}
+		})
+	}
+}
+
+// TestLauncherTakesOverFromAKilledLauncher (#89): a launcher waiting for
+// another's download, whose launcher is then killed outright, gets the
+// program itself at once instead of waiting out its 30 seconds.
+func TestLauncherTakesOverFromAKilledLauncher(t *testing.T) {
+	t.Parallel()
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "curl", "shasum", "sleep")
+			gone := make(chan struct{})
+			w.setServe(func(rw http.ResponseWriter, r *http.Request) {
+				if len(w.requested()) > 1 {
+					w.release(fakeProgram)(rw, r)
+					return
+				}
+				// The first download stalls until its launcher is gone.
+				rw.Header().Set("Content-Length", fmt.Sprint(len(fakeProgram)))
+				_, _ = rw.Write([]byte(fakeProgram[:10]))
+				rw.(http.Flusher).Flush()
+				select {
+				case <-gone:
+				case <-r.Context().Done():
+				}
+			})
+			first := w.command("", "mcp")
+			if err := first.Start(); err != nil {
+				t.Fatal(err)
+			}
+			w.waitForPart()
+			done := make(chan launched, 1)
+			go func() { done <- w.run("", "hook") }()
+			time.Sleep(1500 * time.Millisecond)
+			if got := w.requested(); len(got) != 1 {
+				t.Errorf("while the first launcher downloads, the second downloaded too: %q", got)
+			}
+			if err := first.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			_ = first.Wait()
+			killed := time.Now()
+			close(gone)
+			res := <-done
+			w.wantRan(res, "", "hook")
+			if d := time.Since(killed); d > 4*time.Second {
+				t.Errorf("the second launcher ran %v after the first was killed", d)
+			}
+			if got := w.cached(); slices.Contains(got, ".lock") || !slices.Contains(got, hostAsset) {
+				t.Errorf("the cache holds %q, want the program and no lock", got)
+			}
+		})
+	}
+}
+
+// TestLauncherWaitsForALiveLauncher (#89): a lock whose launcher still runs
+// is waited for, at most 30 seconds, and then the launcher gets the
+// program itself. Without sleep it cannot wait, and does not.
+func TestLauncherWaitsForALiveLauncher(t *testing.T) {
+	t.Parallel()
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			t.Run("at most 30 seconds", func(t *testing.T) {
+				skipIfShort(t)
+				t.Parallel()
+				w := newWorld(t, shell, "curl", "shasum", "sleep")
+				w.lockBy(os.Getpid(), 0)
+				res := w.run("", "hook")
+				w.wantRan(res, "", "hook")
+				if res.elapsed < 29*time.Second || res.elapsed > 35*time.Second {
+					t.Errorf("the launcher ran after %v, want after waiting about 30s", res.elapsed)
+				}
+			})
+			t.Run("without sleep", func(t *testing.T) {
+				t.Parallel()
+				w := newWorld(t, shell, "curl", "shasum")
+				w.lockBy(os.Getpid(), 0)
+				res := w.run("", "hook")
+				w.wantRan(res, "", "hook")
+				if res.elapsed > 2*time.Second {
+					t.Errorf("the launcher ran after %v, want at once", res.elapsed)
+				}
+			})
+		})
+	}
+}
+
+// TestLauncherLeavesALockItCannotRemove (#89): a dead launcher's lock that
+// cannot be removed is taken over once, not for ever, and the launcher
+// goes on alone.
+func TestLauncherLeavesALockItCannotRemove(t *testing.T) {
+	t.Parallel()
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "curl", "shasum", "sleep")
+			dead := exec.Command("true")
+			if err := dead.Run(); err != nil {
+				t.Fatal(err)
+			}
+			w.lockBy(dead.Process.Pid, 0)
+			if err := os.Chmod(w.cacheDir(), 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(w.cacheDir(), 0o700) }) //nolint:gosec // G302: a folder the test made
+			res := w.run("", "hook")
+			w.wantInactive(res, "download")
+			if res.elapsed > 5*time.Second {
+				t.Errorf("the launcher gave up after %v, want at once", res.elapsed)
+			}
+		})
+	}
+}
+
+// TestLauncherRemovesAnOldLock (#89): a lock over a minute old is left
+// from a launcher that never finished, and is removed, on the fast path
+// too, and not waited for.
+func TestLauncherRemovesAnOldLock(t *testing.T) {
+	t.Parallel()
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "curl", "shasum", "sleep")
+			w.lockBy(os.Getpid(), 3*time.Minute)
+			res := w.run("", "hook")
+			w.wantRan(res, "", "hook")
+			if res.elapsed > 2*time.Second {
+				t.Errorf("the launcher ran after %v, want at once", res.elapsed)
+			}
+			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+				t.Errorf("the cache holds %q, want only the program", got)
+			}
+			w.lockBy(os.Getpid(), 3*time.Minute)
+			w.wantRan(w.run("", "hook"), "", "hook")
+			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+				t.Errorf("after a run from the cache, it holds %q, want only the program", got)
 			}
 		})
 	}
