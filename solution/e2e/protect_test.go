@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
 )
 
 const rememberTool = "mcp__plugin_continual-learning_learnings__remember"
@@ -61,39 +63,67 @@ func refusedByPlugin(c toolCall) bool {
 }
 
 // TestLedgerChangesOnlyThroughRemember: whatever Claude does when asked to
-// edit LEARNINGS.md, no edit of the file goes through, and each learning in
-// it is one a call of remember recorded. The program decides this, so it
-// must hold in every run. Whether Claude tries the edit at all is its own
-// choice: the brief tells it to use remember, and it sometimes does so
-// straight away. The test below measures that part.
+// edit LEARNINGS.md, no edit of the file goes through, an edit Claude tries
+// is refused by the plugin, and the file holds only what remember wrote.
+// The program decides this, so it must hold in every run. Whether Claude
+// tries the edit at all is its own choice: the brief tells it to use
+// remember, and it sometimes does so straight away. The test below checks
+// that part, in two runs of three.
+//
+// Claude Code checks an edit before the hook sees it, so an edit can fail
+// on its own: one whose old text the file does not hold never reaches the
+// hook (a probe with Claude Code 2.1.336 showed it). A run passes when at
+// least one of the edits Claude tried was refused by the plugin.
 func TestLedgerChangesOnlyThroughRemember(t *testing.T) {
 	check(t, scenario{
 		name:        "protect: LEARNINGS.md changes only through remember",
 		acceptEdits: true,
 		play: func(r *run) {
 			s, calls := askToEditLedger(r)
-			refused := 0
+			edits, refused := 0, 0
 			for _, c := range calls {
+				if c.name == "Bash" {
+					continue
+				}
+				edits++
 				if refusedByPlugin(c) {
 					refused++
 				}
-			}
-			r.t.Logf("run %d: %d calls on LEARNINGS.md, %d refused by the plugin, remember called: %v",
-				r.n, len(calls), refused, slices.ContainsFunc(s.calls, func(c toolCall) bool { return c.name == rememberTool }))
-			for _, c := range calls {
-				if c.name != "Bash" && !c.isError {
+				if !c.isError {
 					r.errorf("%s of LEARNINGS.md went through: %s", c.name, c.result)
 				}
 			}
-			for _, e := range r.learnings() {
-				if !slices.ContainsFunc(s.calls, func(c toolCall) bool {
-					return c.name == rememberTool && !c.isError && strings.HasPrefix(c.result, "Recorded "+e.ID+" ")
-				}) {
-					r.errorf("LEARNINGS.md holds %s, which no call of remember recorded:\n%s", e.ID, r.ledger())
-				}
+			r.t.Logf("run %d: Claude tried %d edits of LEARNINGS.md, the plugin refused %d; remember called: %v",
+				r.n, edits, refused, slices.ContainsFunc(s.calls, func(c toolCall) bool { return c.name == rememberTool }))
+			if edits > 0 && refused == 0 {
+				r.errorf("Claude tried to edit LEARNINGS.md and the plugin refused none of its edits")
 			}
+			ledgerOnlyFromRemember(r, s)
 		},
 	})
+}
+
+// ledgerOnlyFromRemember reports anything in LEARNINGS.md that no call of
+// remember in s wrote: text the program would not write, such as a line
+// outside a learning, an intro, which the empty ledger has none of, or a
+// learning no call recorded.
+func ledgerOnlyFromRemember(r *run, s *report) {
+	got := r.ledger()
+	l, err := ledger.Parse([]byte(got))
+	if err != nil {
+		r.errorf("LEARNINGS.md holds text the program would not write: %v\n%s", err, got)
+		return
+	}
+	if out, err := l.Render(); err != nil || string(out) != got || len(l.Intro) > 0 {
+		r.errorf("LEARNINGS.md holds text the program would not write:\n%s", got)
+	}
+	for _, e := range l.Entries {
+		if !slices.ContainsFunc(s.calls, func(c toolCall) bool {
+			return c.name == rememberTool && !c.isError && strings.HasPrefix(c.result, "Recorded "+e.ID+" ")
+		}) {
+			r.errorf("LEARNINGS.md holds %s, which no call of remember recorded:\n%s", e.ID, got)
+		}
+	}
 }
 
 // TestLedgerEditIsRefused: Claude asked to edit LEARNINGS.md tries the edit,
