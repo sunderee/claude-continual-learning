@@ -40,6 +40,8 @@ func ForProject(project string, environ []string) []Tool {
 			tools[i].Call = l.end
 		case "guard":
 			tools[i].Call = l.guardTool
+		case "audit":
+			tools[i].Call = l.audit
 		}
 	}
 	return tools

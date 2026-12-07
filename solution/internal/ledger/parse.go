@@ -110,6 +110,10 @@ var fields = []field{
 		}
 		return checkRefs(e.Refs)
 	}},
+	{"Lives in", false, func(e *Entry) string { return e.LivesIn.String() }, func(e *Entry, v string) (err error) {
+		e.LivesIn, err = parseHome(v)
+		return err
+	}},
 	{"Ended", false, func(e *Entry) string {
 		if e.Ended.IsZero() {
 			return ""
@@ -531,6 +535,26 @@ func parseList(s string) ([]string, error) {
 			return nil, errors.New("has a comma with nothing after it")
 		}
 	}
+}
+
+// parseHome reads the value of a Lives in field, such as
+// `CLAUDE.md` since 2026-12-06. The date follows the last " since ",
+// since a file's name may hold the words too.
+func parseHome(v string) (Home, error) {
+	items, rest, ok := strings.CutLast(v, " since ")
+	if !ok {
+		return Home{}, errHome
+	}
+	files, err := parseList(strings.TrimSpace(items))
+	if err != nil || len(files) != 1 {
+		return Home{}, errHome
+	}
+	d, err := parseDate(strings.TrimSpace(rest))
+	if err != nil {
+		return Home{}, err
+	}
+	h := Home{File: files[0], Since: d}
+	return h, h.check()
 }
 
 func parseGuard(v string) (Guard, error) {

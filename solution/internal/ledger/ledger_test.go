@@ -191,6 +191,7 @@ func TestEveryForm(t *testing.T) {
 	guard := func(e ledger.Entry) any { return e.Guard }
 	refs := func(e ledger.Entry) any { return e.Refs }
 	ended := func(e ledger.Entry) any { return e.Ended }
+	home := func(e ledger.Entry) any { return e.LivesIn }
 	why := func(e ledger.Entry) any { return e.Why }
 	saidBy := func(e ledger.Entry) any { return e.SaidBy }
 	d := day(2026, time.December, 4)
@@ -220,6 +221,12 @@ func TestEveryForm(t *testing.T) {
 		{"- Guard: block since 2026-12-06", guard, ledger.Guard{Mode: ledger.Block, Since: day(2026, time.December, 6)}},
 		{"- Refs: `src/web/pricing/`", refs, []string{"src/web/pricing/"}},
 		{"- Refs: `package.json`, `make deploy`, `scripts/deploy.sh`", refs, []string{"package.json", "make deploy", "scripts/deploy.sh"}},
+		{"- Lives in: `CLAUDE.md` since 2026-12-04", home, ledger.Home{File: "CLAUDE.md", Since: d}},
+		{"- Lives in: `CLAUDE.local.md` since 2026-12-04", home, ledger.Home{File: "CLAUDE.local.md", Since: d}},
+		{"- Lives in: `.claude/CLAUDE.md` since 2026-12-04", home, ledger.Home{File: ".claude/CLAUDE.md", Since: d}},
+		{"- Lives in: `.claude/rules/api.md` since 2026-12-04", home, ledger.Home{File: ".claude/rules/api.md", Since: d}},
+		{"- Lives in: `.claude/rules/web/forms.md` since 2026-12-04", home, ledger.Home{File: ".claude/rules/web/forms.md", Since: d}},
+		{"- Lives in: `.claude/rules/api since 2026.md` since 2026-12-04", home, ledger.Home{File: ".claude/rules/api since 2026.md", Since: d}},
 		{"- Ended: 2026-12-04, superseded by L-9d2f4c", ended, ledger.Ended{On: d, Reason: "superseded by L-9d2f4c"}},
 		{"- Ended: 2026-12-04, the branch was merged, so the freeze is over", ended, ledger.Ended{On: d, Reason: "the branch was merged, so the freeze is over"}},
 		{"- Why: Text with `code`, ## Active, ### L-aaaaaa · rule and - Said by: Eve stays text.", why, "Text with `code`, ## Active, ### L-aaaaaa · rule and - Said by: Eve stays text."},
@@ -446,6 +453,16 @@ var brokenFiles = func() []brokenFile {
 		{"remind with a date", bad(plus("- Guard: remind since 2026-01-01")), "- Guard:", "remind or block since", keep},
 		{"block since a bad date", bad(plus("- Guard: block since 2026-1-1")), "- Guard:", "not a date", keep},
 		{"refs without backticks", bad(plus("- Refs: src/")), "- Refs:", "in backticks", keep},
+		{"home without backticks", bad(plus("- Lives in: CLAUDE.md since 2026-12-04")), "- Lives in:", "instruction file", keep},
+		{"home without a date", bad(plus("- Lives in: `CLAUDE.md`")), "- Lives in:", "instruction file", keep},
+		{"home with a bad date", bad(plus("- Lives in: `CLAUDE.md` since 2026-12-40")), "- Lives in:", "not a date", keep},
+		{"home in two files", bad(plus("- Lives in: `CLAUDE.md`, `CLAUDE.local.md` since 2026-12-04")), "- Lives in:", "instruction file", keep},
+		{"home that is no instruction file", bad(plus("- Lives in: `README.md` since 2026-12-04")), "- Lives in:", "instruction file", keep},
+		{"home in a rules folder of a subfolder", bad(plus("- Lives in: `src/.claude/rules/a.md` since 2026-12-04")), "- Lives in:", "instruction file", keep},
+		{"home out of the rules folder", bad(plus("- Lives in: `.claude/rules/../../x.md` since 2026-12-04")), "- Lives in:", "instruction file", keep},
+		{"home that is not markdown", bad(plus("- Lives in: `.claude/rules/api.txt` since 2026-12-04")), "- Lives in:", "instruction file", keep},
+		{"home that is the rules folder", bad(plus("- Lives in: `.claude/rules/.md` since 2026-12-04")), "- Lives in:", "instruction file", keep},
+		{"home with an absolute path", bad(plus("- Lives in: `/CLAUDE.md` since 2026-12-04")), "- Lives in:", "instruction file", keep},
 		{"ended without a reason", file(goodEntry, entry("### L-bad001 · rule", plus("- Ended: 2026-12-04"))), "- Ended:", "reason", keep},
 		{"ended without a date", file(goodEntry, entry("### L-bad001 · rule", plus("- Ended: soon, done"))), "- Ended:", "not a date", keep},
 
@@ -781,6 +798,18 @@ func TestRenderRefuses(t *testing.T) {
 		{"refs", func(e *ledger.Entry) { e.Refs = []string{"a`b"} }},
 		{"refs", func(e *ledger.Entry) { e.Refs = []string{"x\ny"} }},
 		{"refs", func(e *ledger.Entry) { e.Refs = []string{strings.Repeat("f", 499)} }},
+		{"lives in", func(e *ledger.Entry) { e.LivesIn = ledger.Home{File: "CLAUDE.md"} }},
+		{"lives in", func(e *ledger.Entry) { e.LivesIn = ledger.Home{Since: d} }},
+		{"lives in", func(e *ledger.Entry) { e.LivesIn = ledger.Home{File: "README.md", Since: d} }},
+		{"lives in", func(e *ledger.Entry) { e.LivesIn = ledger.Home{File: ".claude/rules/a`b.md", Since: d} }},
+		{"lives in", func(e *ledger.Entry) { e.LivesIn = ledger.Home{File: ".claude/rules/a.md\n- Guard: remind", Since: d} }},
+		{"lives in", func(e *ledger.Entry) { e.LivesIn = ledger.Home{File: ".claude\\rules\\a.md", Since: d} }},
+		{"lives in", func(e *ledger.Entry) { e.LivesIn = ledger.Home{File: ".claude/rules//a.md", Since: d} }},
+		{"lives in", func(e *ledger.Entry) { e.LivesIn = ledger.Home{File: ".claude/rules/./a.md", Since: d} }},
+		{"lives in", func(e *ledger.Entry) { e.LivesIn = ledger.Home{File: ".claude/rules/a\x00.md", Since: d} }},
+		{"lives in", func(e *ledger.Entry) {
+			e.LivesIn = ledger.Home{File: ".claude/rules/" + strings.Repeat("a", 480) + ".md", Since: d}
+		}},
 		{"ended", func(e *ledger.Entry) { e.Ended = ledger.Ended{On: d} }},
 		{"ended", func(e *ledger.Entry) { e.Ended = ledger.Ended{Reason: "done"} }},
 		{"ended", func(e *ledger.Entry) { e.Ended = ledger.Ended{On: d, Reason: "x\n### L-cccccc · rule"} }},
@@ -950,6 +979,21 @@ func TestMarkdown(t *testing.T) {
 		back, err := ledger.Parse([]byte("# Learnings\n\n" + section + md))
 		if err != nil || len(back.Entries) != 1 || back.Entries[0].Markdown() != md {
 			t.Errorf("%s does not parse back: %v\n%s", e.ID, err, md)
+		}
+	}
+}
+
+func TestIDsIn(t *testing.T) {
+	for text, want := range map[string][]string{
+		"Use pnpm. (L-k7q2m9)":                           {"L-k7q2m9"},
+		"L-k7q2m9 and L-b3x8tt, then L-k7q2m9 again":     {"L-k7q2m9", "L-b3x8tt"},
+		"L-k7q2m9L-b3x8tt":                               nil,
+		"XL-k7q2m9 L-K7Q2M9 L-k7q2m L-k7q2m90 -L-k7q2m9": nil,
+		"(L-k7q2m9,L-b3x8tt)":                            {"L-k7q2m9", "L-b3x8tt"},
+		"":                                               nil,
+	} {
+		if got := ledger.IDsIn(text); !slices.Equal(got, want) {
+			t.Errorf("IDsIn(%q) = %q, want %q", text, got, want)
 		}
 	}
 }

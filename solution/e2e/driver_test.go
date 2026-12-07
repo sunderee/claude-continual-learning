@@ -246,6 +246,7 @@ type run struct {
 	project  string
 	sessions int
 	failures []string
+	tools    string // holds the stand-ins tool puts first on the PATH
 }
 
 // stop ends a run at a fatalf.
@@ -267,6 +268,19 @@ func (r *run) writeFile(name, content string) {
 		r.fatalf("%v", err)
 	}
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		r.fatalf("%v", err)
+	}
+}
+
+// tool writes a stand-in for the command name, a shell script, into a
+// folder outside the project that the run's sessions put first on the
+// PATH. Claude finds nothing of it in the project.
+func (r *run) tool(name, script string) {
+	r.tools = filepath.Join(r.dir, "tools")
+	if err := os.MkdirAll(r.tools, 0o750); err != nil {
+		r.fatalf("%v", err)
+	}
+	if err := os.WriteFile(filepath.Join(r.tools, name), []byte(script), 0o700); err != nil { //nolint:gosec // G306: a program the sessions run
 		r.fatalf("%v", err)
 	}
 }
@@ -362,6 +376,10 @@ func (r *run) session(prompt string) *report {
 	// The real launcher runs the program built from this module, so a
 	// session never downloads a release.
 	cmd.Env = append(childEnv(), "CONTINUAL_LEARNING_BIN="+cmp.Or(r.scenario.program, programPath))
+	if r.tools != "" {
+		// Of a variable named twice, exec passes the last.
+		cmd.Env = append(cmd.Env, "PATH="+r.tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	runErr := cmd.Run()
