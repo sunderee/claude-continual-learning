@@ -7,7 +7,8 @@
 #   2. Otherwise the program waits in a cache: ${CLAUDE_PLUGIN_DATA}/bin/<version>/,
 #      or .cache/<version>/ in the plugin folder when that variable is unset.
 #   3. If it is not there yet, it is downloaded from GitHub Releases with
-#      curl or wget, checked against checksums.txt, and moved into place.
+#      curl or wget, in at most 20 seconds, checked against checksums.txt,
+#      and moved into place.
 #   4. If that fails and Go is installed, it is built from the source here.
 #   5. If nothing works, the launcher prints one line saying why and exits 0,
 #      so the session carries on without the plugin. At session start it
@@ -17,7 +18,8 @@
 # no network is not slowed down on every hook call.
 #
 # It is POSIX sh, and is tested under dash and bash 3.2. It needs uname,
-# mkdir, mv, rm, chmod, cat and find, curl or wget, and sha256sum or shasum.
+# mkdir, mv, rm, chmod, cat and find, curl or wget (and sleep, to stop a
+# wget that runs too long), and sha256sum or shasum.
 # docs/technical-spec.md, "Distribution and the launcher".
 
 readme=https://github.com/sunderee/claude-continual-learning#readme
@@ -99,6 +101,16 @@ else
 	cache=$root/.cache/$version
 fi
 bin=$cache/$asset
+
+# A launcher killed outright cannot remove its partial download, and its
+# download may go on writing it for the rest of its 20 seconds. A partial
+# file nothing has written to for over a minute was left that way, and is
+# removed; a newer one may be another launcher's download in progress.
+# With no partial file, this starts no process.
+for part in "$cache"/.part.*; do
+	[ -e "$part" ] && find "$cache" -name '.part.*' -mmin +1 -exec rm -f {} + 2>/dev/null
+	break
+done
 if [ -f "$bin" ] && [ -x "$bin" ]; then
 	exec "$bin" "$@"
 fi
@@ -118,7 +130,23 @@ fi
 
 mkdir -p "$cache" 2>/dev/null || give_up 'it cannot make the folder it keeps its program in'
 tmp=$cache/.part.$$
-trap 'rm -f "$tmp"' EXIT
+
+# The download runs in the background, so that a signal stops the launcher
+# at once: the shell runs a trap only after the command in the foreground
+# ends. halt stops the download and its watchdog, if they still run, and
+# waits for them, so that nothing writes the partial file after it is
+# removed.
+child=
+watchdog=
+halt() {
+	for pid in $child $watchdog; do
+		kill "$pid" 2>/dev/null
+		wait "$pid" 2>/dev/null
+	done
+	child=
+	watchdog=
+}
+trap 'halt; rm -f "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 
 # 3. The download. It sets why when it fails.
@@ -147,17 +175,39 @@ download() {
 		return 1
 	fi
 	url=${CONTINUAL_LEARNING_DOWNLOAD_URL:-$releases}/v$version/$asset
+	# The download gets 20 seconds in all, so that a first run holds up the
+	# start of a session no longer, and the tool server's launcher can
+	# still build from source within the 30 seconds Claude Code gives the
+	# server to start. curl keeps to it itself. wget's -T only limits each
+	# wait for the network, so a watchdog stops it.
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL --connect-timeout 10 --max-time 60 -o "$tmp" "$url" >/dev/null 2>&1
+		curl -fsSL --connect-timeout 10 --max-time 20 -o "$tmp" "$url" >/dev/null 2>&1 &
+		child=$!
 	elif command -v wget >/dev/null 2>&1; then
-		wget -q -T 30 -O "$tmp" "$url" >/dev/null 2>&1
+		wget -q -T 10 -O "$tmp" "$url" >/dev/null 2>&1 &
+		child=$!
+		(
+			timer=
+			trap 'kill "$timer" 2>/dev/null; exit 0' TERM
+			sleep 20 &
+			timer=$!
+			wait "$timer" && kill "$child" 2>/dev/null
+		) >/dev/null 2>&1 &
+		watchdog=$!
 	else
 		why='there is no curl or wget to download it with'
 		return 1
-	fi || {
+	fi
+	# dash reports on stderr a job a signal ended, such as a wget the
+	# watchdog stopped.
+	wait "$child" 2>/dev/null
+	code=$?
+	child=
+	halt
+	if [ "$code" -ne 0 ]; then
 		why="the download of $asset $version failed"
 		return 1
-	}
+	fi
 	got=$($hasher <"$tmp") || {
 		why='its checksum could not be computed'
 		return 1
@@ -190,6 +240,9 @@ if download; then
 	ok=yes
 else
 	download_why=$why
+	# go build does not write over a file that is not a program, such as
+	# what a download that failed left.
+	rm -f "$tmp"
 	if build; then
 		ok=yes
 	else
