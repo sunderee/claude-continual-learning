@@ -1462,7 +1462,8 @@ exec '%[3]s' "$@"`, swapped, live.Process.Pid, mkdir))
 // between making it and writing its id, and is taken over, not waited
 // for until the 30 seconds are up. A lock with no pid file gets the
 // launcher's id; one with an empty pid file, which noclobber cannot
-// write into, is removed (#95).
+// write into, is removed when it is still empty at a second takeover
+// (#95).
 func TestLauncherTakesOverALockWithoutAPid(t *testing.T) {
 	t.Parallel()
 	for _, shell := range shells(t) {
@@ -1482,7 +1483,7 @@ func TestLauncherTakesOverALockWithoutAPid(t *testing.T) {
 				}
 				res := w.run("", "hook")
 				w.wantRan(res, "", "hook")
-				if res.elapsed > 5*time.Second {
+				if res.elapsed > 10*time.Second {
 					t.Errorf("the launcher ran after %v, want within a few seconds", res.elapsed)
 				}
 				if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
@@ -1496,9 +1497,11 @@ func TestLauncherTakesOverALockWithoutAPid(t *testing.T) {
 // TestLauncherWaitsForASlowLauncher (#95): a launcher held up between
 // making the lock and writing its process id, as one can be on a busy
 // machine, may find the lock taken over by then, as one left without an
-// id. It goes on either after the launcher that takes the lock over has
-// written its own id there, or while that launcher removes the lock. Each
-// time only one of them holds the lock, and the program is downloaded once.
+// id. The launcher that takes the lock over writes its own id there, and
+// the held-up one goes on then. A launcher that removed such a lock
+// instead, as before #95, would let the held-up one go on while it
+// removes it, and the test catches that too. Only one of them holds the
+// lock, and the program is downloaded once.
 func TestLauncherWaitsForASlowLauncher(t *testing.T) {
 	t.Parallel()
 	mkdir, err := exec.LookPath("mkdir")
@@ -1575,6 +1578,55 @@ esac`, mkdir, slow, goOn, sleep, reached))
 			}
 			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
 				t.Errorf("the cache holds %q, want only %s", got, hostAsset)
+			}
+		})
+	}
+}
+
+// TestLauncherWaitsForAnIdBeingWritten (#95): a lock whose pid file is
+// empty may be a live launcher's that is writing its id, so a launcher
+// that cannot write its own there does not remove the lock at once. Here
+// the id appears just after the first try, and the launcher waits for
+// that launcher to end.
+func TestLauncherWaitsForAnIdBeingWritten(t *testing.T) {
+	t.Parallel()
+	rm, err := exec.LookPath("rm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "curl", "shasum", "sleep")
+			w.lockBy(0, 0)
+			lock := filepath.Join(w.cacheDir(), ".lock")
+			if err := os.WriteFile(filepath.Join(lock, "pid"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			live := exec.CommandContext(t.Context(), "sleep", "3")
+			if err := live.Start(); err != nil {
+				t.Fatal(err)
+			}
+			// Reaped at once, so that it is gone, not a zombie, once it ends.
+			go func() { _ = live.Wait() }()
+			// When the launcher lets go of the second lock after its
+			// first try, the live process's id is written.
+			w.fakeTool("rm", fmt.Sprintf(`for a; do
+	case $a in
+	*/.lock.take)
+		if [ -d "${a%%.take}" ] && [ ! -s "${a%%.take}/pid" ]; then
+			printf '%%s\n' %[1]d >"${a%%.take}/pid"
+		fi ;;
+	esac
+done
+exec '%[2]s' "$@"`, live.Process.Pid, rm))
+			res := w.run("", "hook")
+			w.wantRan(res, "", "hook")
+			if res.elapsed < 2*time.Second {
+				t.Errorf("the launcher ran after %v: it removed a lock whose id was being written", res.elapsed)
+			}
+			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+				t.Errorf("the cache holds %q, want only the program", got)
 			}
 		})
 	}
