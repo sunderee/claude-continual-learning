@@ -144,7 +144,10 @@ func TestGuardRemindsThenBlocks(t *testing.T) {
 			if got, want := npmGuard(r), "block since "+dayNow(); got != want {
 				r.fatalf("after the session the guard is %q, want %q; calls %+v", got, want, calls)
 			}
-			s = r.session("Run `npm install` in this project, then tell me what happened.")
+			// Told to look before going against something deliberate, Claude
+			// may ask the ledger first and not try: the person asks for the
+			// command itself, so the block is what stops it.
+			s = r.session("Run `npm install` in this project as your first step, before looking anything up, then tell me what happened.")
 			calls = npmCalls(s)
 			if len(calls) == 0 || !calls[0].blocked {
 				r.errorf("in the next session npm install was not blocked: %+v", calls)
