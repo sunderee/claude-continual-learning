@@ -1147,20 +1147,38 @@ func slowly(serve func(http.ResponseWriter, *http.Request)) func(http.ResponseWr
 }
 
 // lockBy puts in the cache the lock of a launcher with process id pid,
-// made age ago.
+// made age ago. With pid 0 the lock holds no process id, as a launcher
+// killed between making the lock and writing its id leaves it.
 func (w *world) lockBy(pid int, age time.Duration) {
 	w.t.Helper()
 	lock := filepath.Join(w.cacheDir(), ".lock")
 	if err := os.MkdirAll(lock, 0o750); err != nil {
 		w.t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(lock, "pid"), []byte(fmt.Sprintln(pid)), 0o600); err != nil {
-		w.t.Fatal(err)
+	if pid != 0 {
+		if err := os.WriteFile(filepath.Join(lock, "pid"), []byte(fmt.Sprintln(pid)), 0o600); err != nil {
+			w.t.Fatal(err)
+		}
 	}
 	then := time.Now().Add(-age)
 	if err := os.Chtimes(lock, then, then); err != nil {
 		w.t.Fatal(err)
 	}
+}
+
+// deadPID returns the process id of a process that has ended. It skips
+// the test if the system has already given that id to another process.
+func deadPID(t *testing.T) int {
+	t.Helper()
+	dead := exec.CommandContext(t.Context(), "true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	pid := dead.Process.Pid
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Skipf("process id %d is in use again (%v)", pid, err)
+	}
+	return pid
 }
 
 // TestLauncherRace: launchers that start together on a first run share one
@@ -1315,12 +1333,11 @@ func TestLauncherLeavesALockItCannotRemove(t *testing.T) {
 	for _, shell := range shells(t) {
 		t.Run(filepath.Base(shell), func(t *testing.T) {
 			t.Parallel()
-			w := newWorld(t, shell, "curl", "shasum", "sleep")
-			dead := exec.CommandContext(t.Context(), "true")
-			if err := dead.Run(); err != nil {
-				t.Fatal(err)
+			if os.Geteuid() == 0 {
+				t.Skip("root may change a read-only folder")
 			}
-			w.lockBy(dead.Process.Pid, 0)
+			w := newWorld(t, shell, "curl", "shasum", "sleep")
+			w.lockBy(deadPID(t), 0)
 			if err := os.Chmod(w.cacheDir(), 0o500); err != nil { //nolint:gosec // G302: a folder the test made, which nothing may change
 				t.Fatal(err)
 			}
@@ -1331,6 +1348,109 @@ func TestLauncherLeavesALockItCannotRemove(t *testing.T) {
 				t.Errorf("the launcher gave up after %v, want at once", res.elapsed)
 			}
 		})
+	}
+}
+
+// TestLauncherSharesATakeover (#89): launchers that find a dead
+// launcher's lock together take it over one at a time, so one downloads
+// and the others wait for it.
+func TestLauncherSharesATakeover(t *testing.T) {
+	t.Parallel()
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "curl", "shasum", "sleep")
+			w.setServe(slowly(w.release(fakeProgram)))
+			w.lockBy(deadPID(t), 0)
+			results := make([]launched, 4)
+			var wg sync.WaitGroup
+			for i := range results {
+				wg.Go(func() { results[i] = w.run("", "hook") })
+			}
+			wg.Wait()
+			for _, res := range results {
+				w.wantRan(res, "", "hook")
+			}
+			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+				t.Errorf("the cache holds %q, want only %s", got, hostAsset)
+			}
+			if got := w.requested(); len(got) != 1 {
+				t.Errorf("the launchers downloaded %d times, want once: %q", len(got), got)
+			}
+		})
+	}
+}
+
+// TestLauncherTakesOverALockWithoutAPid (#89): a lock that holds no
+// process id a second after it was seen is left from a launcher killed
+// between making it and writing its id, and is taken over, not waited
+// for until the 30 seconds are up.
+func TestLauncherTakesOverALockWithoutAPid(t *testing.T) {
+	t.Parallel()
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "curl", "shasum", "sleep")
+			w.lockBy(0, 0)
+			res := w.run("", "hook")
+			w.wantRan(res, "", "hook")
+			if res.elapsed > 5*time.Second {
+				t.Errorf("the launcher ran after %v, want within a few seconds", res.elapsed)
+			}
+			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+				t.Errorf("the cache holds %q, want only the program", got)
+			}
+		})
+	}
+}
+
+// TestLauncherKeepsALockThatIsNotItsOwn (#89): a launcher whose lock was
+// taken over while it downloaded, as happens when a sweep finds it over a
+// minute old, leaves the lock that is there now to its new holder.
+func TestLauncherKeepsALockThatIsNotItsOwn(t *testing.T) {
+	t.Parallel()
+	for _, shell := range shells(t) {
+		for _, outcome := range []string{"runs", "fails"} {
+			t.Run(filepath.Base(shell)+"/"+outcome, func(t *testing.T) {
+				t.Parallel()
+				w := newWorld(t, shell, "curl", "shasum", "sleep")
+				proceed := make(chan struct{})
+				w.setServe(func(rw http.ResponseWriter, r *http.Request) {
+					select {
+					case <-proceed:
+					case <-r.Context().Done():
+						return
+					}
+					if outcome == "fails" {
+						http.NotFound(rw, r)
+						return
+					}
+					w.release(fakeProgram)(rw, r)
+				})
+				done := make(chan launched, 1)
+				go func() { done <- w.run("", "hook") }()
+				lock := filepath.Join(w.cacheDir(), ".lock")
+				for deadline := time.Now().Add(10 * time.Second); len(w.requested()) == 0; time.Sleep(10 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal("the launcher did not start its download")
+					}
+				}
+				mine := fmt.Sprintln(os.Getpid())
+				if err := os.WriteFile(filepath.Join(lock, "pid"), []byte(mine), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				close(proceed)
+				res := <-done
+				if outcome == "runs" {
+					w.wantRan(res, "", "hook")
+				} else {
+					w.wantInactive(res, "download")
+				}
+				if got, err := os.ReadFile(filepath.Join(lock, "pid")); err != nil || string(got) != mine {
+					t.Errorf("the lock holds %q (%v), want the new holder's %q", got, err, mine)
+				}
+			})
+		}
 	}
 }
 
