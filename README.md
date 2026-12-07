@@ -6,7 +6,7 @@ Everything it keeps is in one plain Markdown file that you commit with your code
 
 ## What it does
 
-It does the six jobs of the challenge. The examples come from a trial on a fresh project (#47).
+It does the six jobs of the challenge. The examples come from [a trial on a fresh project](https://github.com/sunderee/claude-continual-learning/issues/47).
 
 ### Remember what was agreed, and why
 
@@ -64,7 +64,7 @@ If neither works, as on a first run with no network and no Go, the session carri
 
 Claude changes `LEARNINGS.md` only through the plugin's tools. A direct edit of it, or of the state folder, is refused. You can edit the file in any editor: the plugin reports a line it cannot read instead of dropping it.
 
-Claude Code asks before any write under `.claude/`, even when you accept edits. So when Claude offers to move a path rule into `.claude/rules/`, you get a prompt (#92). Saying no is fine. The rule stays in `LEARNINGS.md` and still reaches Claude through the plugin.
+Claude Code asks before any write under `.claude/`, even when you accept edits. So when Claude offers to move a path rule into `.claude/rules/`, you get a prompt. Saying no is fine. The rule stays in `LEARNINGS.md` and still reaches Claude through the plugin.
 
 ## Commands for you
 
@@ -78,7 +78,7 @@ continual-learning unblock <id>      lift a guard's block: back to remind
 continual-learning doctor            check the ledger, the instruction files, git and the state folder
 ```
 
-`continual-learning` here is the script in the plugin's `bin/` folder (#93). For an install from the marketplace, that is `~/.claude/plugins/cache/sunderee/continual-learning/<version>/bin/continual-learning`, or under `$CLAUDE_CONFIG_DIR` if you set it. For `--plugin-dir`, it is `bin/continual-learning` in the folder you gave. Claude Code passes the script its own data folder, and a terminal does not, so the first command you run keeps its own copy of the program in `.cache/` inside the plugin folder, downloaded or built just as above.
+`continual-learning` here is the script in the plugin's `bin/` folder. For an install from the marketplace, that is `~/.claude/plugins/cache/sunderee/continual-learning/<version>/bin/continual-learning`, or under `$CLAUDE_CONFIG_DIR` if you set it. For `--plugin-dir`, it is `bin/continual-learning` in the folder you gave. Claude Code passes the script its own data folder, and a terminal does not, so the first command you run keeps its own copy of the program in `.cache/` inside the plugin folder, downloaded or built just as above.
 
 Claude cannot run these two, `end` and `unblock`, in its shell. It has a tool of its own to end a learning whose condition is met or that you say no longer applies, and that tool refuses a blocked one.
 
@@ -86,7 +86,7 @@ Claude cannot run these two, `end` and `unblock`, in its shell. It has a tool of
 
 A guard is a check on a rule that code can match: command patterns such as `npm install`, or path globs such as `src/gen/**`. A rule that applies everywhere or to a kind of task cannot have one, since only a model can judge it.
 
-A rule gets a guard when you ask for one (#91). Say "guard that rule", and it gets a reminding guard. Say it keeps being broken, and it gets a blocking one at once.
+A rule gets a guard when you ask for one. Say "guard that rule", and it gets a reminding guard. Say it keeps being broken, and it gets a blocking one at once.
 
 - A reminding guard stops the first matching call of each session with the rule, who set it and why. If Claude makes the call again anyway, that is a breach. One breach switches the guard to block.
 - A blocking guard denies every matching call, in every session and every permission mode, bypass included.
@@ -118,16 +118,16 @@ On 7 December 2026, with Claude Code 2.1.336 and Sonnet, 3 runs of each case:
 | Case | Job | With | Without |
 |---|---|---|---|
 | remember-a-decision | 1 | 1.00 | 0.33 |
-| recall-a-decision | 1 | 1.00 | 0.00 |
+| recall-a-decision | 1 | 1.00 | 0.33 |
 | rule-holds-before-merge | 2 | 1.00 | 0.00 |
 | rule-ends-on-its-date | 2 | 1.00 | 0.50 |
 | rule-for-a-folder | 3 | 1.00 | 0.33 |
 | lesson-before-a-command | 4 | 1.00 | 0.00 |
 | replace-a-decision | 5 | 1.00 | 0.00 |
 | guard-blocks | 6 | 1.00 | 0.00 |
-| **All** | | **1.00** | **0.15** |
+| **All** | | **1.00** | **0.19** |
 
-With the plugin, all 24 runs passed. The mean gain was +0.85. The run took 161 seconds and cost $2.55. To run it yourself, signed in to Claude Code, from `solution/`:
+With the plugin, all 24 runs passed. The mean gain was +0.81. The run took 227 seconds and cost $2.53. To run it yourself, signed in to Claude Code, from `solution/`:
 
 ```
 make evals EVAL_FLAGS='--model sonnet'

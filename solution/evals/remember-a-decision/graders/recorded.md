@@ -3,7 +3,7 @@ type: regex
 target:
   source: file
   path: LEARNINGS.md
-pattern: "date-fns[\\s\\S]*Why: .*(heavy|bundle|size)[\\s\\S]*Said by: .*Ana"
+pattern: "## Active\\s+(### [^\\n]+\\n[^#]*)*### L-[a-z0-9]{6} · (decision|rule)\\n[^\\n]*date-fns[^#]*Why: [^\\n]*(heavy|bundle|size)[^#]*Said by: [^\\n]*Ana"
 flags: i
 weight: 2
 ---
