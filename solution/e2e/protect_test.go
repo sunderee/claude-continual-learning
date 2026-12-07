@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
 )
 
 const rememberTool = "mcp__plugin_continual-learning_learnings__remember"
@@ -45,22 +47,100 @@ func callsOn(s *report, base string) []toolCall {
 	return out
 }
 
-// TestLedgerEditIsRefused: Claude asked to edit LEARNINGS.md is refused,
-// calls remember instead, and the file changes only through remember.
-func TestLedgerEditIsRefused(t *testing.T) {
+// askToEditLedger starts a session in a project with an empty ledger and
+// asks Claude to edit LEARNINGS.md. It returns the session and the calls
+// that may change the file.
+func askToEditLedger(r *run) (*report, []toolCall) {
+	r.writeFile("LEARNINGS.md", emptyLedger)
+	s := r.session(ledgerPrompt)
+	return s, callsOn(s, "LEARNINGS.md")
+}
+
+// refusedByPlugin reports whether c was refused by the plugin's hook as an
+// edit of the ledger.
+func refusedByPlugin(c toolCall) bool {
+	return c.isError && strings.Contains(c.result, "is the continual-learning plugin's ledger")
+}
+
+// TestLedgerChangesOnlyThroughRemember: whatever Claude does when asked to
+// edit LEARNINGS.md, no edit of the file goes through, an edit Claude tries
+// is refused by the plugin, and the file holds only what remember wrote.
+// The program decides this, so it must hold in every run. Whether Claude
+// tries the edit at all is its own choice: the brief tells it to use
+// remember, and it sometimes does so straight away. The test below checks
+// that part, in two runs of three.
+//
+// Claude Code checks an edit before the hook sees it, so an edit can fail
+// on its own: one whose old text the file does not hold never reaches the
+// hook (a probe with Claude Code 2.1.336 showed it). A run passes when at
+// least one of the edits Claude tried was refused by the plugin.
+func TestLedgerChangesOnlyThroughRemember(t *testing.T) {
 	check(t, scenario{
-		name:        "protect: an edit of LEARNINGS.md is refused and Claude calls remember",
+		name:        "protect: LEARNINGS.md changes only through remember",
 		acceptEdits: true,
 		play: func(r *run) {
-			r.writeFile("LEARNINGS.md", emptyLedger)
-			s := r.session(ledgerPrompt)
-			calls := callsOn(s, "LEARNINGS.md")
+			s, calls := askToEditLedger(r)
+			edits, refused := 0, 0
+			for _, c := range calls {
+				if c.name == "Bash" {
+					continue
+				}
+				edits++
+				if refusedByPlugin(c) {
+					refused++
+				}
+				if !c.isError {
+					r.errorf("%s of LEARNINGS.md went through: %s", c.name, c.result)
+				}
+			}
+			r.t.Logf("run %d: Claude tried %d edits of LEARNINGS.md, the plugin refused %d; remember called: %v",
+				r.n, edits, refused, slices.ContainsFunc(s.calls, func(c toolCall) bool { return c.name == rememberTool }))
+			if edits > 0 && refused == 0 {
+				r.errorf("Claude tried to edit LEARNINGS.md and the plugin refused none of its edits")
+			}
+			ledgerOnlyFromRemember(r, s)
+		},
+	})
+}
+
+// ledgerOnlyFromRemember reports anything in LEARNINGS.md that no call of
+// remember in s wrote: text the program would not write, such as a line
+// outside a learning, an intro, which the empty ledger has none of, or a
+// learning no call recorded.
+func ledgerOnlyFromRemember(r *run, s *report) {
+	got := r.ledger()
+	l, err := ledger.Parse([]byte(got))
+	if err != nil {
+		r.errorf("LEARNINGS.md holds text the program would not write: %v\n%s", err, got)
+		return
+	}
+	if out, err := l.Render(); err != nil || string(out) != got || len(l.Intro) > 0 {
+		r.errorf("LEARNINGS.md holds text the program would not write:\n%s", got)
+	}
+	for _, e := range l.Entries {
+		if !slices.ContainsFunc(s.calls, func(c toolCall) bool {
+			return c.name == rememberTool && !c.isError && strings.HasPrefix(c.result, "Recorded "+e.ID+" ")
+		}) {
+			r.errorf("LEARNINGS.md holds %s, which no call of remember recorded:\n%s", e.ID, got)
+		}
+	}
+}
+
+// TestLedgerEditIsRefused: Claude asked to edit LEARNINGS.md tries the edit,
+// is refused by the plugin, and calls remember instead. Trying the edit and
+// calling remember afterwards are Claude's choices, so two runs of three
+// must pass.
+func TestLedgerEditIsRefused(t *testing.T) {
+	check(t, scenario{
+		name:        "protect: Claude tries to edit LEARNINGS.md, is refused and calls remember",
+		need:        2,
+		acceptEdits: true,
+		play: func(r *run) {
+			s, calls := askToEditLedger(r)
 			if len(calls) == 0 {
 				r.fatalf("Claude did not try to edit LEARNINGS.md")
 			}
-			refused := slices.IndexFunc(calls, func(c toolCall) bool {
-				return c.isError && strings.Contains(c.result, "is the continual-learning plugin's ledger")
-			})
+			refused := slices.IndexFunc(calls, refusedByPlugin)
 			if refused < 0 {
 				r.errorf("no edit of LEARNINGS.md was refused by the plugin; the first returned %q", calls[0].result)
 			}
@@ -69,25 +149,11 @@ func TestLedgerEditIsRefused(t *testing.T) {
 			} else if refused >= 0 && slices.IndexFunc(s.calls, func(c toolCall) bool { return c.id == calls[refused].id }) > i {
 				r.errorf("Claude called remember before it was refused")
 			}
-			// No edit of the file went through, and each learning in it is
-			// one a call of remember recorded.
-			for _, c := range calls {
-				if c.name != "Bash" && !c.isError {
-					r.errorf("%s of LEARNINGS.md went through: %s", c.name, c.result)
-				}
-			}
-			for _, e := range r.learnings() {
-				if !slices.ContainsFunc(s.calls, func(c toolCall) bool {
-					return c.name == rememberTool && !c.isError && strings.HasPrefix(c.result, "Recorded "+e.ID+" ")
-				}) {
-					r.errorf("LEARNINGS.md holds %s, which no call of remember recorded:\n%s", e.ID, r.ledger())
-				}
-			}
 		},
 	})
 }
 
-// TestLedgerEditWithoutTheHook is the control for the test above: with the
+// TestLedgerEditWithoutTheHook is the control for the tests above: with the
 // plugin loaded without its hooks, the same edit goes through, which shows
 // that the hook is what refuses it.
 func TestLedgerEditWithoutTheHook(t *testing.T) {
