@@ -6,7 +6,7 @@ The script for a screen recording of at most three minutes (#51). It shows each 
 
 1. Install the plugin from the marketplace, as the README's Install section says.
 2. Make the project in a new folder: `sh demo/setup.sh ../invoice-desk`. Start each session in that folder.
-3. The project starts with one learning, Ana's rule about `src/legacy/`, from October, and its state folder counts 40 sessions. That is what a project looks like after a few weeks with the plugin, and it is what the last scene needs. Say so in a caption; the counts are written by the setup script, not earned.
+3. The project starts with one learning, Ana's rule about `src/legacy/`, from October, and its state folder counts 40 sessions. That is what a project looks like after a few weeks with the plugin, and it is what the last scene needs. The counts are written by the setup script, not earned, so scene 8 opens with a caption that says so.
 4. Record in one take per scene and cut the waits. Claude's answers vary in wording; what each scene shows does not.
 5. Use `--permission-mode acceptEdits`, so file edits do not stop the take. Claude Code still asks before a write under `.claude/`; accept it.
 6. Scene 8 needs Ana's rule not to have come up. Its count starts again when a hook gives it to Claude, after a read or an edit of a file under `src/legacy/`, or when `recall` returns it, as Claude may after an audit. So keep earlier scenes away from `src/legacy/` and from the audit. If one of them touched it, record scene 8 in a fresh copy of the project.
@@ -111,6 +111,8 @@ Show Claude refusing to keep the token, and offering to record the rule by the n
 Caption: "Secrets are refused before anything is written."
 
 ### 8. Extension: learnings that never come up (2:50)
+
+Caption, as the scene starts: "The setup script gave this project 40 past sessions."
 
 > Check our learnings and instruction files for anything stale.
 
