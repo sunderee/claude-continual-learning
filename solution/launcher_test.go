@@ -1381,6 +1381,49 @@ func TestLauncherSharesATakeover(t *testing.T) {
 	}
 }
 
+// TestLauncherLooksAgainBeforeATakeover (#89): a launcher that may take
+// over a dead launcher's lock looks at it again first, and leaves it if
+// another launcher has taken it in the meantime. A stand-in mkdir makes
+// that happen: as the launcher takes the lock for a takeover, the lock
+// gets the process id of a live process, which ends 3 seconds later.
+func TestLauncherLooksAgainBeforeATakeover(t *testing.T) {
+	t.Parallel()
+	mkdir, err := exec.LookPath("mkdir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "curl", "shasum", "sleep")
+			w.lockBy(deadPID(t), 0)
+			live := exec.CommandContext(t.Context(), "sleep", "3")
+			if err := live.Start(); err != nil {
+				t.Fatal(err)
+			}
+			// Reaped at once, so that it is gone, not a zombie, once it ends.
+			go func() { _ = live.Wait() }()
+			swapped := filepath.Join(w.tools, "swapped")
+			w.fakeTool("mkdir", fmt.Sprintf(`case $1 in
+*.lock.take)
+	if [ ! -e '%[1]s' ]; then
+		: >'%[1]s'
+		printf '%%s\n' %[2]d >"${1%%.take}/pid"
+	fi ;;
+esac
+exec '%[3]s' "$@"`, swapped, live.Process.Pid, mkdir))
+			res := w.run("", "hook")
+			w.wantRan(res, "", "hook")
+			if res.elapsed < 2*time.Second {
+				t.Errorf("the launcher ran after %v: it took over a live launcher's lock", res.elapsed)
+			}
+			if _, err := os.Stat(swapped); err != nil {
+				t.Errorf("the launcher never took the lock for a takeover: %v", err)
+			}
+		})
+	}
+}
+
 // TestLauncherTakesOverALockWithoutAPid (#89): a lock that holds no
 // process id a second after it was seen is left from a launcher killed
 // between making it and writing its id, and is taken over, not waited
@@ -1456,7 +1499,7 @@ func TestLauncherKeepsALockThatIsNotItsOwn(t *testing.T) {
 
 // TestLauncherRemovesAnOldLock (#89): a lock over a minute old is left
 // from a launcher that never finished, and is removed, on the fast path
-// too, and not waited for.
+// too, and not waited for. So is the lock for taking a lock over.
 func TestLauncherRemovesAnOldLock(t *testing.T) {
 	t.Parallel()
 	for _, shell := range shells(t) {
@@ -1476,6 +1519,19 @@ func TestLauncherRemovesAnOldLock(t *testing.T) {
 			w.wantRan(w.run("", "hook"), "", "hook")
 			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
 				t.Errorf("after a run from the cache, it holds %q, want only the program", got)
+			}
+			// The lock for taking a lock over is left the same way.
+			take := filepath.Join(w.cacheDir(), ".lock.take")
+			if err := os.Mkdir(take, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			then := time.Now().Add(-3 * time.Minute)
+			if err := os.Chtimes(take, then, then); err != nil {
+				t.Fatal(err)
+			}
+			w.wantRan(w.run("", "hook"), "", "hook")
+			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+				t.Errorf("after a run with an old lock for a takeover, the cache holds %q, want only the program", got)
 			}
 		})
 	}
