@@ -1183,30 +1183,40 @@ func deadPID(t *testing.T) int {
 
 // TestLauncherRace: launchers that start together on a first run share one
 // download (#89), all run the program, and leave one binary and nothing
-// else.
+// else. Without sleep they cannot wait for one another, and each
+// downloads into a file of its own, with the same result.
 func TestLauncherRace(t *testing.T) {
 	t.Parallel()
 	for _, shell := range shells(t) {
-		t.Run(filepath.Base(shell), func(t *testing.T) {
-			t.Parallel()
-			w := newWorld(t, shell, "curl", "shasum", "sleep")
-			w.setServe(slowly(w.release(fakeProgram)))
-			results := make([]launched, 8)
-			var wg sync.WaitGroup
-			for i := range results {
-				wg.Go(func() { results[i] = w.run("", "hook") })
-			}
-			wg.Wait()
-			for _, res := range results {
-				w.wantRan(res, "", "hook")
-			}
-			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
-				t.Errorf("the cache holds %q, want only %s", got, hostAsset)
-			}
-			if got := w.requested(); len(got) != 1 {
-				t.Errorf("the launchers downloaded %d times, want once: %q", len(got), got)
-			}
-		})
+		for _, c := range []struct {
+			name     string
+			tools    []string
+			requests int
+		}{
+			{"shared", []string{"curl", "shasum", "sleep"}, 1},
+			{"each its own", []string{"curl", "shasum"}, 8},
+		} {
+			t.Run(filepath.Base(shell)+"/"+c.name, func(t *testing.T) {
+				t.Parallel()
+				w := newWorld(t, shell, c.tools...)
+				w.setServe(slowly(w.release(fakeProgram)))
+				results := make([]launched, 8)
+				var wg sync.WaitGroup
+				for i := range results {
+					wg.Go(func() { results[i] = w.run("", "hook") })
+				}
+				wg.Wait()
+				for _, res := range results {
+					w.wantRan(res, "", "hook")
+				}
+				if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+					t.Errorf("the cache holds %q, want only %s", got, hostAsset)
+				}
+				if got := w.requested(); len(got) != c.requests {
+					t.Errorf("the launchers downloaded %d times, want %d: %q", len(got), c.requests, got)
+				}
+			})
+		}
 	}
 }
 
@@ -1268,9 +1278,23 @@ func TestLauncherTakesOverFromAKilledLauncher(t *testing.T) {
 				t.Fatal(err)
 			}
 			w.waitForPart()
+			// The second launcher waits for the lock once it calls sleep.
+			sleeping := filepath.Join(w.tools, "sleeping")
+			sleep, err := exec.LookPath("sleep")
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.fakeTool("sleep", fmt.Sprintf(": >'%s'\nexec '%s' \"$@\"", sleeping, sleep))
 			done := make(chan launched, 1)
 			go func() { done <- w.run("", "hook") }()
-			time.Sleep(1500 * time.Millisecond)
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if _, err := os.Stat(sleeping); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the second launcher never waited")
+				}
+			}
 			if got := w.requested(); len(got) != 1 {
 				t.Errorf("while the first launcher downloads, the second downloaded too: %q", got)
 			}
