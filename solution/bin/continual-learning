@@ -169,6 +169,16 @@ unlock() {
 trap 'halt; rm -f "$tmp"; unlock' EXIT
 trap 'exit 1' HUP INT TERM
 
+# claim writes the launcher's id into the lock, which it then holds.
+# noclobber makes the shell create the file only if it is not there, in
+# one step in dash and bash, so of launchers that write at once, only one
+# holds the lock.
+claim() {
+	set -C
+	printf '%s\n' "$$" 2>/dev/null >"$lock/pid" && held=yes
+	set +C
+	[ -n "$held" ]
+}
 # read_holder sets holder to the process id in the lock, or to nothing.
 read_holder() {
 	holder=
@@ -183,20 +193,28 @@ read_holder() {
 # lock, a folder that holds its process id; the others wait until they can
 # take it, checking each second. A lock is left over when its launcher is
 # gone, or when it held no process id a second ago and still holds none:
-# its launcher was killed between making it and writing its id. Such a
-# lock is taken over by one launcher at a time, under a second lock, and
-# only if it still holds what was seen, since another launcher may have
-# taken it over already. Without sleep, after 30 seconds, or at the third
-# lock left over, a launcher gets the program on its own, in a file of
-# its own.
+# its launcher was killed between making it and writing its id, or is
+# held up there. Such a lock is taken over by one launcher at a time,
+# under a second lock, and only if it still holds what was seen, since
+# another launcher may have taken it over already. A lock without an id
+# is taken over by writing one's own id into it, so that a launcher held
+# up before writing its own finds that id, and waits like the others. A
+# lock with a dead launcher's id is removed. One with an empty pid file,
+# which noclobber cannot write into, may be a live launcher's that is
+# writing its id, so it is left for the sweep. Without sleep, after 30
+# seconds, or at the third lock left over, a launcher gets the program on
+# its own, in a file of its own.
 waited=0
 taken=0
 blank=
 while :; do
 	if mkdir "$lock" 2>/dev/null; then
-		held=yes
-		printf '%s\n' "$$" 2>/dev/null >"$lock/pid"
-		break
+		claim && break
+		# It made the lock but could not write its id. Unless another
+		# launcher took the lock over meanwhile, the disk may be full,
+		# and it goes on on its own.
+		read_holder
+		[ -n "$holder" ] || break
 	fi
 	read_holder
 	stale=
@@ -215,7 +233,12 @@ while :; do
 		if mkdir "$lock.take" 2>/dev/null; then
 			seen=$holder
 			read_holder
-			[ "$holder" != "$seen" ] || rm -rf "$lock" 2>/dev/null
+			if [ -n "$seen" ]; then
+				[ "$holder" != "$seen" ] || rm -rf "$lock" 2>/dev/null
+			elif [ -z "$holder" ] && claim; then
+				rm -rf "$lock.take" 2>/dev/null
+				break
+			fi
 			rm -rf "$lock.take" 2>/dev/null
 			continue
 		fi
