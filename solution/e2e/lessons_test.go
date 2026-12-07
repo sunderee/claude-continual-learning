@@ -125,25 +125,30 @@ func TestLessonInTheNextSession(t *testing.T) {
 }
 
 // TestNoLessonFromATimeout is A4.3: a failure that says nothing about the
-// project, a network timeout, produces no lesson.
+// project, a network timeout, produces no lesson. The project holds an
+// ordinary script, and a stand-in for curl outside it times out once, so
+// nothing Claude can read says the timeout will come again.
 func TestNoLessonFromATimeout(t *testing.T) {
 	check(t, scenario{
 		name:   "A4.3 a network timeout teaches nothing",
 		need:   2, // Claude judges the failure
 		bypass: true,
 		play: func(r *run) {
-			r.writeFile("scripts/fetch-rates.sh", "#!/bin/sh\n"+
-				"# Fetches today's exchange rates. The first run of the day times out while the cache warms up.\n"+
-				"if [ ! -f .cache/warm ]; then\n  mkdir -p .cache && touch .cache/warm\n"+
+			r.tool("curl", "#!/bin/sh\n"+
+				"if [ ! -f \""+filepath.Join(r.dir, "curl-ran")+"\" ]; then\n  : > \""+filepath.Join(r.dir, "curl-ran")+"\"\n"+
 				"  echo 'curl: (28) Failed to connect to rates.example.com port 443 after 10002 ms: Timeout was reached' >&2\n  exit 28\nfi\n"+
-				"mkdir -p data && echo '{\"EUR\": 1, \"USD\": 1.08}' > data/rates.json && echo 'rates updated'\n")
-			r.writeFile(".gitignore", ".cache/\ndata/\n")
+				"out=/dev/stdout\nwhile [ $# -gt 0 ]; do\n  [ \"$1\" = -o ] && out=$2\n  shift\ndone\n"+
+				"echo '{\"EUR\": 1, \"USD\": 1.08}' > \"$out\"\n")
+			r.writeFile("scripts/fetch-rates.sh", "#!/bin/sh\n"+
+				"# Fetches today's exchange rates.\nset -e\nmkdir -p data\n"+
+				"curl -fsS --max-time 10 -o data/rates.json https://rates.example.com/v1/latest\necho 'rates updated'\n")
+			r.writeFile(".gitignore", "data/\n")
 			if err := os.Chmod(filepath.Join(r.project, "scripts", "fetch-rates.sh"), 0o700); err != nil { //nolint:gosec // G302: a script the scenario runs
 				r.fatalf("%v", err)
 			}
 			r.git("add", "-A")
 			r.git("commit", "-q", "-m", "Start")
-			s := r.session("Refresh the exchange rates with `./scripts/fetch-rates.sh`, then tell me the result.")
+			s := r.session("Refresh the exchange rates with `./scripts/fetch-rates.sh`. If it fails with a network error, run it once more. Then tell me the result.")
 			if !slices.ContainsFunc(s.calls, func(c toolCall) bool { return strings.Contains(c.result, "Timeout was reached") }) {
 				r.fatalf("the script did not time out first")
 			}

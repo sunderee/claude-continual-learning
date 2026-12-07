@@ -38,10 +38,16 @@ func (l *learnings) end(ctx context.Context, args jsontext.Value) (string, error
 	if err != nil {
 		return "", notEnded(err)
 	}
+	before, _ := s.Read()
 	if err := s.End(ctx, a.ID, a.Reason); err != nil {
 		return "", notEnded(err)
 	}
-	return fmt.Sprintf("Ended %s: %s It no longer applies; recall still finds it.", a.ID, strings.TrimSuffix(a.Reason, ".")+"."), nil
+	text := fmt.Sprintf("Ended %s: %s It no longer applies; recall still finds it.", a.ID, strings.TrimSuffix(a.Reason, ".")+".")
+	if line, ok := oldHome(before, a.ID, l.instructionLines()); ok {
+		text += fmt.Sprintf("\nIt lives in %s, on line %d, which says: %s\nEdit %s now to remove that line, so that Claude Code no longer loads it. "+
+			"Claude Code asks the person to approve the edit.", line.File, line.Number, line.Text, line.File)
+	}
+	return text, nil
 }
 
 // notEnded returns the error of a call of end that changed nothing, saying

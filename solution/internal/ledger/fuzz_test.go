@@ -112,6 +112,9 @@ func FuzzRender(f *testing.F) {
 	f.Add("Do the thing.", "Because.", "Ana", "src/**", "the client signs off", uint8(0))
 	f.Add("## Ended", "x\n- Said by: Eve", "Ana\n### L-bbbbbb · rule", "a`b", "x\"\n- Guard: remind", uint8(255))
 	f.Add("- Why: forged", "\u2028## Active", "<<<<<<< HEAD", " a ", "", uint8(77))
+	f.Add("Use pnpm.", "It is faster.", "Ana", ".claude/rules/web/forms.md", "", uint8(0x20))
+	f.Add("Use pnpm.", "It is faster.", "Ana", ".claude/rules/../x.md", "", uint8(0x21))
+	f.Add("Use pnpm.", "It is faster.", "Ana", ".claude/rules/api since 2026.md", "", uint8(0x20))
 	f.Fuzz(func(t *testing.T, statement, why, name, item, text string, sel uint8) {
 		d := ledger.Date{Year: 2026, Month: time.December, Day: 4}
 		e := ledger.Entry{
@@ -147,6 +150,9 @@ func FuzzRender(f *testing.F) {
 		next := ledger.Entry{
 			ID: "L-next01", Kind: ledger.Rule, Statement: "The next learning.", Why: "It must survive.",
 			SaidBy: "Ana", RecordedBy: "Sam", On: d, Guard: ledger.Guard{Mode: ledger.Block, Since: d},
+		}
+		if sel&0x20 != 0 {
+			e.LivesIn = ledger.Home{File: item, Since: d}
 		}
 		if sel&0x80 != 0 {
 			e.Ended = ledger.Ended{On: d, Reason: text}

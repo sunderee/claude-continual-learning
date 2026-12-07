@@ -385,13 +385,28 @@ func (p *Project) FindLine(text string) (Line, bool) {
 		return Line{}, false
 	}
 	for name, data := range p.instructions() {
-		for n, line := range proseLines(data) {
+		for n, line := range proseLines(name, data) {
 			if t := prose(line); strings.EqualFold(t, want) {
 				return Line{File: name, Number: n, Text: t}, true
 			}
 		}
 	}
 	return Line{}, false
+}
+
+// Lines yields the lines of the project's instruction files that say
+// something, outside fenced code, as Line gives them, file by file in
+// order.
+func (p *Project) Lines() iter.Seq[Line] {
+	return func(yield func(Line) bool) {
+		for name, data := range p.instructions() {
+			for n, line := range proseLines(name, data) {
+				if t := prose(line); t != "" && !yield(Line{File: name, Number: n, Text: t}) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // listMarker matches the marker of an item of a Markdown list.
@@ -403,15 +418,23 @@ func prose(line string) string {
 	return listMarker.ReplaceAllString(line, "")
 }
 
-// proseLines yields the lines of data that are outside fenced code, with
-// their numbers.
-func proseLines(data []byte) iter.Seq2[int, string] {
+// proseLines yields the lines of data, the file name, that are outside
+// fenced code and, in a file under .claude/rules, outside the frontmatter
+// it may start with, with their numbers.
+func proseLines(name string, data []byte) iter.Seq2[int, string] {
 	return func(yield func(int, string) bool) {
 		fence := ""
+		front := 0
+		if strings.HasPrefix(name, ".claude/rules/") {
+			front = frontmatter(data)
+		}
 		sc := bufio.NewScanner(bytes.NewReader(data))
 		sc.Buffer(nil, maxFile+1)
 		for n := 1; sc.Scan(); n++ {
 			line := sc.Text()
+			if n <= front {
+				continue
+			}
 			if mark := fenceMark(line); mark != "" {
 				switch {
 				case fence == "":
@@ -428,6 +451,45 @@ func proseLines(data []byte) iter.Seq2[int, string] {
 	}
 }
 
+// frontmatter returns the number of the line that closes the YAML
+// frontmatter data starts with, as the paths: of a file under
+// .claude/rules, or 0 when it has none: its first line is ---, and a later
+// line --- closes it.
+func frontmatter(data []byte) int {
+	n := 0
+	for line := range bytes.Lines(data) {
+		n++
+		line = bytes.TrimRight(line, " \t\r\n")
+		switch {
+		case n == 1 && !bytes.Equal(line, []byte("---")):
+			return 0
+		case n > 1 && bytes.Equal(line, []byte("---")):
+			return n
+		}
+	}
+	return 0
+}
+
+// A File is an instruction file of the project.
+type File struct {
+	Name  string // as Finding names it
+	Lines int    // how many lines it holds
+}
+
+// Files returns the project's instruction files, as Instructions reads
+// them, in order, with how many lines each holds.
+func (p *Project) Files() []File {
+	var out []File
+	for name, data := range p.instructions() {
+		n := bytes.Count(data, []byte("\n"))
+		if len(data) > 0 && data[len(data)-1] != '\n' {
+			n++
+		}
+		out = append(out, File{Name: name, Lines: n})
+	}
+	return out
+}
+
 type checked struct {
 	why     string
 	missing bool
@@ -436,7 +498,7 @@ type checked struct {
 // scan returns the findings of one instruction file.
 func (p *Project) scan(name string, data []byte, seen map[string]checked) []Finding {
 	var out []Finding
-	for n, line := range proseLines(data) {
+	for n, line := range proseLines(name, data) {
 		for _, ref := range spans(line) {
 			c, ok := seen[ref]
 			if !ok {

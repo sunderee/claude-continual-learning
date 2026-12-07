@@ -106,6 +106,13 @@ type Store struct {
 	// part of the change, under the lock, so a block set by another
 	// session a moment before still holds.
 	KeepBlocks bool
+
+	// Before, when set, is called by Add and Supersede with the ledger as
+	// it stands under the lock, before the change; an error from it
+	// refuses the change. The remember tool sets it to refuse a learning
+	// close to one already recorded, so that two sessions recording the
+	// same thing at once cannot both get through.
+	Before func(*Ledger) error
 }
 
 // NewStore returns the store of the project whose root folder is project,
@@ -149,6 +156,9 @@ func (s *Store) Add(ctx context.Context, e Entry) (string, error) {
 		return "", err
 	}
 	err = s.change(ctx, func(l *Ledger) ([]string, error) {
+		if err := s.before(l); err != nil {
+			return nil, err
+		}
 		if err := s.assignID(l, &e); err != nil {
 			return nil, err
 		}
@@ -231,6 +241,55 @@ func (s *Store) EndAll(ctx context.Context, ends []Ending) ([]string, error) {
 	return done, nil
 }
 
+// SetHomes records, for each active learning by its id in homes, the
+// instruction file it lives in, dated today by the store's clock; ""
+// records that it lives in the ledger alone. A learning that already
+// lives there keeps its date, and one that is not active, or not in the
+// ledger, is skipped. It returns the ids it changed, in the order of the
+// ledger, in one change; with none, the file is not written. A file that
+// is not an instruction file refuses the whole call before the ledger is
+// read, whatever the id, with a *FieldError that names the learning.
+func (s *Store) SetHomes(ctx context.Context, homes map[string]string) ([]string, error) {
+	today := DateOf(s.now())
+	for id, file := range homes {
+		h := Home{File: file, Since: today}
+		if file == "" {
+			h = Home{}
+		}
+		if err := h.check(); err != nil {
+			return nil, &FieldError{Field: "lives in", Err: fmt.Errorf("of %s %w", id, err)}
+		}
+	}
+	var done []string
+	err := s.change(ctx, func(l *Ledger) ([]string, error) {
+		var texts []string
+		for i := range l.Entries {
+			e := &l.Entries[i]
+			file, ok := homes[e.ID]
+			if !ok || !e.Ended.IsZero() || e.LivesIn.File == file {
+				continue
+			}
+			e.LivesIn = Home{}
+			if file != "" {
+				e.LivesIn = Home{File: file, Since: today}
+			}
+			texts = append(texts, file)
+			done = append(done, e.ID)
+		}
+		if len(done) == 0 {
+			return nil, errUnchanged
+		}
+		return texts, nil
+	})
+	if errors.Is(err, errUnchanged) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return done, nil
+}
+
 // errUnchanged stops a change that has nothing to write.
 var errUnchanged = errors.New("ledger: nothing to change")
 
@@ -271,6 +330,9 @@ func (s *Store) Supersede(ctx context.Context, old string, e Entry) (string, err
 		if err := s.keep(l.Entries[i]); err != nil {
 			return nil, err
 		}
+		if err := s.before(l); err != nil {
+			return nil, err
+		}
 		if err := s.assignID(l, &e); err != nil {
 			return nil, err
 		}
@@ -306,6 +368,13 @@ func (s *Store) SetGuard(ctx context.Context, id string, mode GuardMode) error {
 }
 
 // keep returns ErrBlocked when the store keeps blocks and e is blocked.
+func (s *Store) before(l *Ledger) error {
+	if s.Before == nil {
+		return nil
+	}
+	return s.Before(l)
+}
+
 func (s *Store) keep(e Entry) error {
 	if s.KeepBlocks && e.Guard.Mode == Block {
 		return fmt.Errorf("%w: %s", ErrBlocked, e.ID)
@@ -491,6 +560,8 @@ func checkNew(e *Entry) error {
 		return errors.New("ledger: a new learning has no id; the store draws one")
 	case !e.Ended.IsZero():
 		return errors.New("ledger: a new learning has not ended")
+	case !e.LivesIn.IsZero():
+		return errors.New("ledger: a new learning lives in the ledger; the store records where it moves")
 	}
 	return checkEmails(e)
 }
@@ -574,5 +645,5 @@ func capEnded(l *Ledger) {
 // texts returns the text of every field of e that is not fixed in form,
 // in the order the file writes them, for the secret check.
 func (e *Entry) texts() []string {
-	return slices.Concat([]string{e.Statement, e.Why, e.SaidBy, e.RecordedBy}, e.AppliesTo.Items, []string{e.Until.Arg}, e.Refs)
+	return slices.Concat([]string{e.Statement, e.Why, e.SaidBy, e.RecordedBy}, e.AppliesTo.Items, []string{e.Until.Arg}, e.Refs, []string{e.LivesIn.File})
 }

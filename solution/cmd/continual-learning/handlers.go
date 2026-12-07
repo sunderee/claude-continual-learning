@@ -15,6 +15,7 @@ import (
 	"github.com/sunderee/claude-continual-learning/solution/internal/hook"
 	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
 	"github.com/sunderee/claude-continual-learning/solution/internal/protect"
+	"github.com/sunderee/claude-continual-learning/solution/internal/stale"
 	"github.com/sunderee/claude-continual-learning/solution/internal/state"
 	"github.com/sunderee/claude-continual-learning/solution/internal/tools"
 )
@@ -49,7 +50,16 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 		if err != nil {
 			log.Error("the end conditions could not all be checked", "err", err)
 		}
-		return hook.AddContext(sessionBrief(ctx, project, environ, out.notices())), nil
+		found, synced, err := syncHomes(ctx, project, environ)
+		if err != nil {
+			log.Error("where learnings live could not be recorded", "err", err)
+		}
+		var homes map[string]stale.Line
+		if synced {
+			homes = found.Lines
+		}
+		notices := slices.Concat(out.notices(), found.Lost, found.Notices)
+		return hook.AddContext(sessionBrief(ctx, project, environ, notices, homes)), nil
 	}
 	h.PreToolUse = func(ctx context.Context, e *hook.PreToolUse) (hook.Answer, error) {
 		if a, err := preToolUse(protect.New(project, environ), e); err != nil || a != (hook.Answer{}) {
@@ -81,7 +91,8 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 	}
 	h.PostToolUse = func(ctx context.Context, e *hook.PostToolUse) (hook.Answer, error) {
 		learnings, err := d.file(ctx, e)
-		return addContext(log, errors.Join(err, c.toolUsed(ctx, e), l.succeeded(ctx, e)), learnings)
+		lost, movedErr := d.moved(ctx, e)
+		return addContext(log, errors.Join(err, c.toolUsed(ctx, e), l.succeeded(ctx, e), movedErr), learnings, lost)
 	}
 	h.PostToolUseFailure = func(ctx context.Context, e *hook.PostToolUseFailure) (hook.Answer, error) {
 		return hook.Answer{}, l.failed(ctx, e)
@@ -142,7 +153,11 @@ func preToolUse(c *protect.Checker, e *hook.PreToolUse) (hook.Answer, error) {
 // after the ledger's own: a ledger that cannot be read, or that has lines
 // that cannot be parsed. Then come a git user the ledger cannot name, and
 // learnings and lines of the instruction files that name what is gone.
-func sessionBrief(ctx context.Context, project string, environ []string, notices []string) string {
+// homes, when not nil, are the lines of the instruction files that hold
+// active learnings, by id, as syncHomes found them: those learnings reach
+// Claude through Claude Code and are left out, whatever the ledger
+// records.
+func sessionBrief(ctx context.Context, project string, environ []string, notices []string, homes map[string]stale.Line) string {
 	in := brief.Input{Notices: notices}
 	l, err := ledger.NewStore(project, environ).Read()
 	unreadable, partial := errors.AsType[ledger.ParseErrors](err)
@@ -153,6 +168,9 @@ func sessionBrief(ctx context.Context, project string, environ []string, notices
 		in.Ledger, in.ParseErrors = l, unreadable
 	default:
 		in.ReadError = err.Error()
+	}
+	if homes != nil {
+		livesElsewhere(in.Ledger, homes)
 	}
 	if _, notice := ledger.Recorder(ctx, project, environ); notice != "" {
 		in.Notices = append(in.Notices, notice)

@@ -12,9 +12,11 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/sunderee/claude-continual-learning/solution/internal/instr"
 	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
 	"github.com/sunderee/claude-continual-learning/solution/internal/scope"
 	"github.com/sunderee/claude-continual-learning/solution/internal/scrub"
+	"github.com/sunderee/claude-continual-learning/solution/internal/stale"
 	"github.com/sunderee/claude-continual-learning/solution/internal/state"
 	"github.com/sunderee/claude-continual-learning/solution/internal/until"
 )
@@ -31,6 +33,9 @@ type rememberArgs struct {
 	Until      string   `json:"until"`
 	Refs       []string `json:"refs"`
 	Supersedes string   `json:"supersedes"`
+	// DistinctFrom are the keys, ids or lines as file:line, of what the
+	// learning is close to but does not repeat or replace.
+	DistinctFrom []string `json:"distinct_from"`
 }
 
 // argumentNames gives, by the ledger's name of a field, the name of the
@@ -60,11 +65,35 @@ func (l *learnings) remember(ctx context.Context, args jsontext.Value) (string, 
 	if err != nil {
 		return "", notRecorded(err)
 	}
+	lines := l.instructionLines()
+	before, _ := s.Read() // nil when it cannot be read: the store says why
+
+	// supersedes names a learning by its id, or a line of an instruction
+	// file as file:line. A line that holds an active learning is that
+	// learning.
+	supersedes, replacing, err := resolveSupersedes(oneLine(a.Supersedes), lines, before)
+	if err != nil {
+		return "", notRecorded(err)
+	}
+	distinct := map[string]bool{}
+	for _, k := range a.DistinctFrom {
+		distinct[canonicalKey(k)] = true
+	}
+	s.Before = func(l *ledger.Ledger) error {
+		cs := instr.CloseTo(e, l, lines, func(key string) bool {
+			return distinct[key] || key == supersedes || replacing != nil && key == instr.LineKey(*replacing)
+		})
+		if len(cs) > 0 {
+			return &closeError{cs}
+		}
+		return nil
+	}
+
 	var id string
-	if a.Supersedes == "" {
+	if supersedes == "" {
 		id, err = s.Add(ctx, e)
 	} else {
-		id, err = s.Supersede(ctx, a.Supersedes, e)
+		id, err = s.Supersede(ctx, supersedes, e)
 		if errors.Is(err, ledger.ErrBlocked) {
 			return "", fmt.Errorf(`not recorded: the argument "supersedes" names a learning that cannot end here: %s, and superseding it would end it and lift the block, which no tool does. %s`, blocked(err), personEnds(err))
 		}
@@ -72,20 +101,167 @@ func (l *learnings) remember(ctx context.Context, args jsontext.Value) (string, 
 			err = fmt.Errorf(`the argument "supersedes" %w`, err)
 		}
 	}
+	if ce, ok := errors.AsType[*closeError](err); ok {
+		return "", ce.refusal()
+	}
 	if err != nil {
 		return "", notRecorded(err)
 	}
+	e.ID = id
 	if e.Until.Kind == ledger.UntilMerged {
 		l.keepTip(ctx, id, e.Until.Arg)
+	}
+	if supersedes != "" {
+		// The learning it replaced may live in an instruction file: its
+		// line is the one to replace.
+		if line, ok := oldHome(before, supersedes, lines); ok {
+			replacing = &line
+		}
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Recorded %s in LEARNINGS.md: a %s that %s", id, e.Kind, applies(e.AppliesTo))
-	if a.Supersedes != "" {
-		fmt.Fprintf(&b, ", in place of %s, which moved to the ended list", a.Supersedes)
+	if supersedes != "" {
+		fmt.Fprintf(&b, ", in place of %s, which moved to the ended list", supersedes)
 	}
-	fmt.Fprintf(&b, ".\nTell the person in one line, such as: Noted in LEARNINGS.md: %s", e.Statement)
+	b.WriteString(".")
+	if move := moveText(e, replacing); move != "" {
+		b.WriteString("\n" + move)
+	}
+	fmt.Fprintf(&b, "\nTell the person in one line, such as: Noted in LEARNINGS.md: %s", e.Statement)
 	return b.String(), nil
+}
+
+// instructionLines returns the lines of the project's instruction files
+// that say something, or none when they cannot be read.
+func (l *learnings) instructionLines() []stale.Line {
+	if !filepath.IsAbs(l.project) {
+		return nil
+	}
+	p, err := stale.Open(l.project)
+	if err != nil {
+		return nil
+	}
+	defer p.Close()
+	return slices.Collect(p.Lines())
+}
+
+// canonicalKey returns a key Claude gives, an id or a line as file:line,
+// as CloseTo writes it.
+func canonicalKey(key string) string {
+	if file, n, ok := instr.ParseLineKey(key); ok {
+		return instr.LineKey(stale.Line{File: file, Number: n})
+	}
+	return strings.TrimSpace(key)
+}
+
+// resolveSupersedes reads the supersedes argument: the id of a learning,
+// returned as it is, or a line of an instruction file as file:line. A
+// line that holds an active learning of l, as instr.Held finds it, stands
+// for that learning, by its id; any other line is returned as the line
+// the new learning replaces.
+func resolveSupersedes(arg string, lines []stale.Line, l *ledger.Ledger) (string, *stale.Line, error) {
+	file, n, ok := instr.ParseLineKey(arg)
+	if !ok {
+		return arg, nil, nil
+	}
+	// lines holds only lines of instruction files.
+	i := slices.IndexFunc(lines, func(line stale.Line) bool { return line.File == file && line.Number == n })
+	if i < 0 {
+		return "", nil, fmt.Errorf(`the argument "supersedes" names line %d of %s, which is no line of an instruction file that says something. `+
+			"Give the id of a learning, or a line as file:line, as the candidates name them", n, file)
+	}
+	line := lines[i]
+	if id := instr.Held(l, lines)[instr.LineKey(line)]; id != "" {
+		return id, nil, nil
+	}
+	return "", &line, nil
+}
+
+// oldHome returns the line of an instruction file that holds id, a
+// learning of l, and reports whether one does.
+func oldHome(l *ledger.Ledger, id string, lines []stale.Line) (stale.Line, bool) {
+	homes, _ := instr.Homes(l, lines)
+	line, ok := homes[id]
+	return line, ok
+}
+
+// A closeError refuses a new learning that says much the same as what the
+// ledger or the instruction files hold.
+type closeError struct{ candidates []instr.Candidate }
+
+func (e *closeError) Error() string {
+	keys := make([]string, len(e.candidates))
+	for i, c := range e.candidates {
+		keys[i] = c.Key
+	}
+	return "close to " + strings.Join(keys, ", ")
+}
+
+// refusal returns the error remember gives Claude: the candidates, and
+// the three ways on.
+func (e *closeError) refusal() error {
+	var b strings.Builder
+	b.WriteString("not recorded: LEARNINGS.md or the instruction files already hold something close to it, which it may repeat or contradict:")
+	for _, c := range e.candidates {
+		b.WriteString("\n- " + c.Describe())
+	}
+	b.WriteString("\nNothing was written. Decide for each, from what the person said:" +
+		"\n- if it says the same, record nothing, and tell the person it is already noted;" +
+		"\n- if the new learning replaces it, call remember again with supersedes set to its key, the id or file:line before the comma;" +
+		"\n- if the two are about different things, call remember again with distinct_from listing its key." +
+		"\nWith more than one, give the one it replaces as supersedes and the others in distinct_from, and end any other learning it makes obsolete.")
+	return errors.New(b.String())
+}
+
+// moveText returns what to tell Claude so that e, just recorded, moves
+// into the instruction file it belongs in, where Claude Code loads it
+// itself: docs/technical-spec.md, "Scope and delivery". replacing is the
+// line of an instruction file that e replaces, or nil. A learning that
+// replaces a line takes its place, whatever its scope, since the person
+// keeps that rule there; only one that belongs in another file, as a
+// learning scoped to paths does under .claude/rules/, moves there
+// instead. It returns "" for a learning that stays in the ledger and
+// replaces no line.
+func moveText(e ledger.Entry, replacing *stale.Line) string {
+	const approve = " Claude Code asks the person to approve the edit; if they refuse it, the plugin keeps giving the learning."
+	home := instr.HomeOf(e)
+	movable := instr.Movable(e)
+	if r := replacing; r != nil {
+		if !movable || fits(e, r.File) {
+			return fmt.Sprintf("It replaces line %d of %s, which says: %s\nEdit %s now to replace that line with this one, keeping the id:\n%s\n"+
+				"The learning then lives in %s, which Claude Code loads, and the plugin no longer gives it.%s",
+				r.Number, r.File, r.Text, r.File, instr.LineOf(e), r.File, approve)
+		}
+		return fmt.Sprintf("It replaces line %d of %s, which says: %s\nEdit %s now to remove that line. %s%s",
+			r.Number, r.File, r.Text, r.File, addText(e, home), approve)
+	}
+	if !movable {
+		return ""
+	}
+	return addText(e, home) + approve
+}
+
+// fits reports whether file is a place for e: a root instruction file for
+// a learning that applies everywhere, and a file under .claude/rules/ for
+// one scoped to paths.
+func fits(e ledger.Entry, file string) bool {
+	rules := strings.HasPrefix(file, ".claude/rules/")
+	return rules == (e.AppliesTo.Kind == ledger.Paths)
+}
+
+// addText asks Claude to add e's line to home, the file it belongs in.
+func addText(e ledger.Entry, home string) string {
+	line := instr.LineOf(e)
+	if e.AppliesTo.Kind != ledger.Paths {
+		return fmt.Sprintf("It is permanent and applies everywhere, so it belongs in CLAUDE.md, which Claude Code loads in every session. "+
+			"Edit CLAUDE.md now to add this line where it fits, keeping the id:\n%s\nOnce it is there, the plugin no longer gives the learning at session start.", line)
+	}
+	globs := instr.Globs(e.AppliesTo.Items)
+	return fmt.Sprintf("It is permanent and applies to %s, so it belongs in a file under .claude/rules/ that Claude Code loads only for those paths. "+
+		"Edit %s now, or another file under .claude/rules/ with the same paths:, to add this line, keeping the id:\n%s\n"+
+		"A new file starts with this frontmatter:\n%sOnce it is there, the plugin no longer gives the learning.",
+		e.AppliesTo.String(), home, line, instr.Frontmatter(globs))
 }
 
 // checkSecrets runs the secret check over every text argument of a, as
@@ -101,7 +277,7 @@ func (l *learnings) checkSecrets(a rememberArgs) error {
 	if err != nil {
 		return err
 	}
-	return check.Check(slices.Concat([]string{a.Kind, a.Statement, a.Why, a.SaidBy, a.AppliesTo, a.Until}, a.Refs, []string{a.Supersedes})...)
+	return check.Check(slices.Concat([]string{a.Kind, a.Statement, a.Why, a.SaidBy, a.AppliesTo, a.Until}, a.Refs, []string{a.Supersedes}, a.DistinctFrom)...)
 }
 
 // Recorded reports whether text, what a call of remember returned, says

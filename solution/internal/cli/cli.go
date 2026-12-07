@@ -14,8 +14,8 @@ import (
 
 	"github.com/sunderee/claude-continual-learning/solution"
 	"github.com/sunderee/claude-continual-learning/solution/internal/gitx"
+	"github.com/sunderee/claude-continual-learning/solution/internal/instr"
 	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
-	"github.com/sunderee/claude-continual-learning/solution/internal/stale"
 	"github.com/sunderee/claude-continual-learning/solution/internal/state"
 )
 
@@ -241,7 +241,9 @@ func executable() string {
 
 // doctor reports whether the program, git, the ledger, the instruction
 // files and the state folder are in order. It fails when one of them
-// keeps the plugin from working; references to what is gone are notes.
+// keeps the plugin from working; what the audit tool finds, such as
+// references to what is gone, duplicates and files over their budget, are
+// notes.
 func (c *command) doctor() int {
 	var b strings.Builder
 	failed := false
@@ -292,23 +294,11 @@ func (c *command) doctor() int {
 		report(true, "the state folder, %s", state.Dir)
 	}
 
-	if p, err := stale.Open(c.project); err == nil {
-		if l != nil {
-			for _, e := range l.Entries {
-				if !e.Ended.IsZero() {
-					continue
-				}
-				for _, ref := range e.Refs {
-					if why, gone := p.Check(ref); gone {
-						note("%s refers to what is gone: %s", e.ID, why)
-					}
-				}
-			}
+	// The audit tool's findings are notes: the plugin works with them.
+	if findings, err := instr.Audit(c.ctx, c.project, c.environ, l); err == nil {
+		for _, f := range findings {
+			note("%s", f)
 		}
-		for _, f := range p.Instructions() {
-			note("%s line %d: %s", f.File, f.Line, f.Why)
-		}
-		_ = p.Close()
 	}
 
 	if _, err := io.WriteString(c.stdout, b.String()); err != nil {

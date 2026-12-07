@@ -38,7 +38,8 @@ var fileTools = map[string]string{
 // scoped returns the active learnings of the ledger whose scope is of kind
 // k and matches, as match says of each of its items. A ledger that cannot
 // be read gives none, and lines that cannot be read leave out only their
-// learnings: the brief tells Claude about both.
+// learnings: the brief tells Claude about both. A learning that lives in
+// an instruction file reaches Claude through Claude Code, and is left out.
 func (d *deliverer) scoped(k ledger.ScopeKind, match func(item string) bool) []ledger.Entry {
 	l, _ := ledger.NewStore(d.project, d.environ).Read()
 	if l == nil {
@@ -46,7 +47,7 @@ func (d *deliverer) scoped(k ledger.ScopeKind, match func(item string) bool) []l
 	}
 	var out []ledger.Entry
 	for _, e := range l.Entries {
-		if e.Ended.IsZero() && e.AppliesTo.Kind == k && slices.ContainsFunc(e.AppliesTo.Items, match) {
+		if e.Ended.IsZero() && e.LivesIn.IsZero() && e.AppliesTo.Kind == k && slices.ContainsFunc(e.AppliesTo.Items, match) {
 			out = append(out, e)
 		}
 	}
