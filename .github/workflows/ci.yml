@@ -12,8 +12,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the run of the older one. Each
+# push to master has a group of its own, so every merge gets a finished
+# run, the commit a release is tagged on included.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -42,9 +45,12 @@ jobs:
     # repository variable MACOS_RUNNER holds. Unset, it runs on GitHub's.
     # Delete the variable before the repository goes public (#70).
     runs-on: ${{ matrix.os == 'macos-latest' && vars.MACOS_RUNNER || matrix.os }}
-    # Each fuzz target adds about 21 seconds; with 14 targets the Ubuntu
-    # job took 8.5 minutes and once went past 10.
-    timeout-minutes: 20
+    # Each fuzz target adds about 22 seconds. With 20 targets the Ubuntu
+    # job spends 7.5 minutes fuzzing, 6 to 9 on the tests with the race
+    # detector, and up to 3 installing the tools when their cache misses.
+    # It took 13 to 18.5 minutes, and on 2026-12-07 went past 20 and was
+    # cancelled.
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
