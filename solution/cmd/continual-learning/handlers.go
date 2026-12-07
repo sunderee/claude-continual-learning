@@ -59,13 +59,15 @@ func handlers(project string, environ []string, log *slog.Logger) hook.Handlers 
 		if synced {
 			homes = found.Lines
 		}
+		notices := slices.Concat(out.notices(), found.Lost, found.Notices)
+		text := sessionBrief(ctx, project, environ, notices, homes)
+		// The brief comes first: counting the session must never cost it.
 		if e.Source == "startup" {
 			if err := countSession(ctx, folder, project, environ); err != nil {
 				log.Error("the session could not be counted", "err", err)
 			}
 		}
-		notices := slices.Concat(out.notices(), found.Lost, found.Notices)
-		return hook.AddContext(sessionBrief(ctx, project, environ, notices, homes)), nil
+		return hook.AddContext(text), nil
 	}
 	h.PreToolUse = func(ctx context.Context, e *hook.PreToolUse) (hook.Answer, error) {
 		if a, err := preToolUse(protect.New(project, environ), e); err != nil || a != (hook.Answer{}) {
@@ -154,12 +156,26 @@ func preToolUse(c *protect.Checker, e *hook.PreToolUse) (hook.Answer, error) {
 	return hook.Deny(reason), nil
 }
 
+// countBudget is the most the count of a session may take, the wait for
+// the state lock included. It also leaves the hook at least as much again
+// to answer, so that counting never costs the session its brief.
+const countBudget = 200 * time.Millisecond
+
 // countSession counts the start of a new session, for the audit's list
 // of learnings that never come up (#54). Only a ledger that can be read
 // whole and holds a learning the plugin counts is counted for: sessions
 // matter only by how many passed since a learning came up, and a project
 // with nothing to count gets no state folder.
 func countSession(ctx context.Context, folder *state.Folder, project string, environ []string) error {
+	budget := countBudget
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)-countBudget)
+	}
+	if budget <= 0 {
+		return errors.New("no time was left in the hook's budget")
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	l, err := ledger.NewStore(project, environ).Read()
 	if err == nil && l != nil && slices.ContainsFunc(l.Entries, instr.Counted) {
 		return folder.UpdateState(ctx, func(st *state.State) { instr.Started(st, l) })

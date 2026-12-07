@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"maps"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/cli"
 	"github.com/sunderee/claude-continual-learning/solution/internal/state"
@@ -70,8 +73,9 @@ func TestLearningsThatNeverComeUp(t *testing.T) {
 	if out := doctor(); strings.Contains(out, "has not come up") {
 		t.Errorf("after 29 sessions, doctor lists:\n%s", out)
 	}
-	// At 30, the two learnings no hook gave are listed, and the one that
-	// came up 29 sessions ago is not.
+	// At session 49, the two learnings no hook gave are listed, 48 sessions
+	// after their first count, and the one that came up 29 sessions ago is
+	// not.
 	setSessions(49)
 	out := doctor()
 	for _, want := range []string{
@@ -88,5 +92,57 @@ func TestLearningsThatNeverComeUp(t *testing.T) {
 	}
 	if strings.Contains(out, "FAIL") {
 		t.Errorf("an unused learning fails doctor:\n%s", out)
+	}
+}
+
+// TestOnlyCountedLearningsGetAUse (#54): a hook gives a guarded rule on
+// paths when one of them comes up, but the plugin does not count a
+// guarded rule, so the delivery gives it no count.
+func TestOnlyCountedLearningsGetAUse(t *testing.T) {
+	h := guarded(t, learning("L-gp4th1", "Keep src/api/users.ts as it is.", "Applies to: paths `src/api/**`", "Guard: remind"))
+	users := filepath.Join(h.project, "src", "api", "users.ts")
+	if err := os.MkdirAll(filepath.Dir(users), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.used("s-1", "Read", filePath(users)); !strings.Contains(got, "L-gp4th1") {
+		t.Fatalf("the read did not give L-gp4th1: %q", got)
+	}
+	if st := h.state(); st.Deliveries["L-gp4th1"] != 1 || len(st.Used) != 0 {
+		t.Errorf("after the delivery: deliveries %v, used %v; want one delivery and no use", st.Deliveries, st.Used)
+	}
+}
+
+// holdStateLock holds the state lock of project until the test ends, as a
+// slow hook in another session can.
+func holdStateLock(t *testing.T, project string, environ []string) {
+	t.Helper()
+	inside, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = state.NewFolder(project, environ, nil).UpdateState(context.Background(), func(*state.State) {
+			close(inside)
+			<-release
+		})
+	}()
+	<-inside
+	t.Cleanup(func() { close(release); <-done })
+}
+
+// TestCountingASessionNeverCostsTheBrief (#54): counting a session waits
+// for the state lock only briefly, so a lock another hook holds never
+// costs the session its brief. The session then goes uncounted.
+func TestCountingASessionNeverCostsTheBrief(t *testing.T) {
+	h := scopedProject(t)
+	holdStateLock(t, h.project, h.environ)
+	start := time.Now()
+	_, a := h.sendInLogged("s-1", "SessionStart", `,"source":"startup"`)
+	if !strings.Contains(a.HookSpecificOutput.AdditionalContext, "LEARNINGS.md") {
+		t.Errorf("with the state lock held, the session got no brief after %v: %+v", time.Since(start), a)
+	}
+	if took := time.Since(start); took > 900*time.Millisecond {
+		t.Errorf("the session start took %v with the state lock held", took)
+	}
+	if log := errorLog(t, h.project); !strings.Contains(log, "the session could not be counted") {
+		t.Errorf("errors.log = %q, want the count that was skipped", log)
 	}
 }

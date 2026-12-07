@@ -1,9 +1,11 @@
 package tools
 
 import (
+	"context"
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/state"
 )
@@ -69,5 +71,31 @@ func TestAuditListsUnusedLearnings(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("the audit does not say %q:\n%s", want, text)
 		}
+	}
+}
+
+// TestRecallDoesNotWaitForTheStateLock (#54): recall's note of what came
+// up waits for the state lock only briefly, so a lock another session
+// holds never holds up its answer.
+func TestRecallDoesNotWaitForTheStateLock(t *testing.T) {
+	p := newProject(t)
+	p.write(recallLedger)
+	inside, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = state.NewFolder(p.dir, p.environ, nil).UpdateState(context.Background(), func(*state.State) {
+			close(inside)
+			<-release
+		})
+	}()
+	<-inside
+	defer func() { close(release); <-done }()
+	start := time.Now()
+	text, isErr := p.call("recall", `{"query":"Ben"}`)
+	if isErr || !strings.Contains(text, "L-z0d1v4") {
+		t.Errorf("recall with the state lock held: %s", text)
+	}
+	if took := time.Since(start); took > 500*time.Millisecond {
+		t.Errorf("recall took %v with the state lock held", took)
 	}
 }

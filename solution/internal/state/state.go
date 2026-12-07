@@ -46,6 +46,9 @@ type State struct {
 
 // Use notes that the learnings ids came up in the current session.
 func (s *State) Use(ids ...string) {
+	if s.Used == nil {
+		s.Used = map[string]int{}
+	}
 	for _, id := range ids {
 		s.Used[id] = s.Sessions
 	}

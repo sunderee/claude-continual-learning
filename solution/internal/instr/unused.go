@@ -14,9 +14,10 @@ const UnusedAfter = 30
 // Counted reports whether the plugin can tell when e comes up: an active
 // learning that a hook gives to Claude, when its paths, commands or task
 // come up, and recall may return. One that applies everywhere is in every
-// session's brief. A guarded rule is enforced, and one that is obeyed is
-// never given. One that lives in an instruction file is loaded by Claude
-// Code itself.
+// session's brief, and one that lives in an instruction file is loaded by
+// Claude Code itself. A guarded rule is not given before a command, and
+// the person chose to enforce it, so it is not for the audit to question,
+// even when a hook gives it for a path or a task.
 func Counted(e ledger.Entry) bool {
 	return e.Ended.IsZero() && e.AppliesTo.Kind != ledger.Everywhere && e.Guard.Mode == ledger.NoGuard && e.LivesIn.IsZero()
 }
@@ -24,8 +25,7 @@ func Counted(e ledger.Entry) bool {
 // Started counts the start of a session in st: it gives each learning of
 // l that is counted, and has no count yet, the new session's number, and
 // drops the counts of learnings that are no longer counted, or gone. With
-// l nil, as when the ledger cannot be read, it changes no count but the
-// sessions'.
+// l nil it counts only the session.
 func Started(st *state.State, l *ledger.Ledger) {
 	st.Sessions++
 	if l == nil {

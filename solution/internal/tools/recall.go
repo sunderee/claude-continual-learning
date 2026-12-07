@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sunderee/claude-continual-learning/solution/internal/instr"
 	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
@@ -19,6 +20,10 @@ import (
 
 // maxRecall is the most learnings one recall returns.
 const maxRecall = 20
+
+// noteBudget is the most recall waits for the state lock to note what came
+// up; without the note, the answer still goes to Claude.
+const noteBudget = 200 * time.Millisecond
 
 // maxParseErrors is how many unreadable lines a recall names.
 const maxParseErrors = 5
@@ -107,6 +112,8 @@ func (l *learnings) recall(ctx context.Context, args jsontext.Value) (string, er
 	// that never come up (#54). The count serves the audit; the answer
 	// goes to Claude whether or not it is kept.
 	if len(used) > 0 {
+		ctx, cancel := context.WithTimeout(ctx, noteBudget)
+		defer cancel()
 		_ = state.NewFolder(l.project, l.environ, nil).UpdateState(ctx, func(s *state.State) { s.Use(used...) })
 	}
 	if more := len(hits) - maxRecall; more > 0 {
