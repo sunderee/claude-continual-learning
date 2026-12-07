@@ -1482,12 +1482,16 @@ func TestLauncherTakesOverALockWithoutAPid(t *testing.T) {
 
 // TestLauncherWaitsForASlowLauncher (#95): a launcher held up between
 // making the lock and writing its process id, as one can be on a busy
-// machine, may find the lock taken over by then, as left over. It then
-// leaves the lock to the launcher that took it, and waits like the
-// others, so the program is still downloaded once.
+// machine, may find the lock taken over by then, as left over. Whichever
+// launcher then writes its id first holds the lock, and the other waits
+// like the rest, so the program is still downloaded once.
 func TestLauncherWaitsForASlowLauncher(t *testing.T) {
 	t.Parallel()
 	mkdir, err := exec.LookPath("mkdir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rm, err := exec.LookPath("rm")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1499,27 +1503,34 @@ func TestLauncherWaitsForASlowLauncher(t *testing.T) {
 		t.Run(filepath.Base(shell), func(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t, shell, "curl", "shasum", "sleep")
-			// The download takes 3 seconds, so that a launcher that
-			// takes the lock over, after about a second, still
-			// downloads when the held-up one goes on.
-			w.setServe(func(rw http.ResponseWriter, r *http.Request) {
-				select {
-				case <-time.After(3 * time.Second):
-					w.release(fakeProgram)(rw, r)
-				case <-r.Context().Done():
-				}
-			})
-			// The first launcher to make the lock is held up for 2
-			// seconds before it can write its id.
+			// The download takes a second, so that the launcher that
+			// took the lock over still downloads when the held-up one
+			// goes on.
+			w.setServe(slowly(w.release(fakeProgram)))
+			// A launcher that removes the lock while it holds the
+			// second lock takes it over.
+			took := filepath.Join(w.tools, "took")
+			w.fakeTool("rm", fmt.Sprintf(`for a; do
+	case $a in
+	*/.lock) [ ! -d "$a.take" ] || : >'%[1]s' ;;
+	esac
+done
+exec '%[2]s' "$@"`, took, rm))
+			// The first launcher to make the lock is held up until
+			// another has taken it over, for at most 10 seconds.
 			slow := filepath.Join(w.tools, "slow")
 			w.fakeTool("mkdir", fmt.Sprintf(`'%[1]s' "$@" || exit
 case $1 in
 */.lock)
 	if [ ! -e '%[2]s' ]; then
 		: >'%[2]s'
-		'%[3]s' 2
+		i=0
+		while [ ! -e '%[3]s' ] && [ "$i" -lt 100 ]; do
+			'%[4]s' 0.1
+			i=$((i + 1))
+		done
 	fi ;;
-esac`, mkdir, slow, sleep))
+esac`, mkdir, slow, took, sleep))
 			results := make([]launched, 4)
 			var wg sync.WaitGroup
 			for i := range results {
@@ -1529,8 +1540,10 @@ esac`, mkdir, slow, sleep))
 			for _, res := range results {
 				w.wantRan(res, "", "hook")
 			}
-			if _, err := os.Stat(slow); err != nil {
-				t.Errorf("no launcher was held up: %v", err)
+			for marker, missing := range map[string]string{slow: "no launcher was held up", took: "no launcher took the lock over"} {
+				if _, err := os.Stat(marker); err != nil {
+					t.Errorf("%s: %v", missing, err)
+				}
 			}
 			if got := w.requested(); len(got) != 1 {
 				t.Errorf("the launchers downloaded %d times, want once: %q", len(got), got)

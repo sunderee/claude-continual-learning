@@ -194,9 +194,10 @@ taken=0
 blank=
 while :; do
 	# A lock is a launcher's once its id is in it. One held up between
-	# making the lock and writing its id may find it taken over, and
-	# another id written or about to be: noclobber makes the shell create
-	# the file only if it is not there, so only one launcher writes it.
+	# making the lock and writing its id may find it taken over by then.
+	# noclobber makes the shell create the file only if it is not there,
+	# so whichever launcher writes its id first holds the lock, and the
+	# other waits.
 	if mkdir "$lock" 2>/dev/null; then
 		set -C
 		printf '%s\n' "$$" 2>/dev/null >"$lock/pid" && held=yes
