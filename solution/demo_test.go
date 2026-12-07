@@ -30,7 +30,7 @@ func demoEnv(t *testing.T, home, decoys string) []string {
 	}
 	for _, name := range gitHooks {
 		hook := "#!/bin/sh\ntouch \"$HOME/ran-" + name + "\"\nexit 1\n"
-		if err := os.WriteFile(filepath.Join(hooks, name), []byte(hook), 0o700); err != nil {
+		if err := os.WriteFile(filepath.Join(hooks, name), []byte(hook), 0o700); err != nil { //nolint:gosec // a hook must be executable
 			t.Fatal(err)
 		}
 	}
@@ -52,7 +52,7 @@ func setupDemo(t *testing.T, shell, dir string, env []string, args ...string) (i
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(shell, append([]string{script}, args...)...)
+	cmd := exec.CommandContext(t.Context(), shell, append([]string{script}, args...)...)
 	cmd.Dir, cmd.Env = dir, env
 	out, err := cmd.CombinedOutput()
 	if exit := new(exec.ExitError); err != nil && !errors.As(err, &exit) {
@@ -101,7 +101,7 @@ func TestDemoProject(t *testing.T) {
 			}
 			git := func(args ...string) string {
 				t.Helper()
-				cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+				cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
 				cmd.Env = env
 				out, err := cmd.Output()
 				if err != nil {
@@ -116,7 +116,7 @@ func TestDemoProject(t *testing.T) {
 				t.Errorf("the commits are\n%s\nwant\n%s", got, want)
 			}
 			authors := git("log", "--all", "--format=%an <%ae>")
-			for _, line := range strings.Split(authors, "\n") {
+			for line := range strings.SplitSeq(authors, "\n") {
 				if line != "Sam Rivera <sam@example.invalid>" && line != "Ana Novak <ana@example.invalid>" {
 					t.Errorf("a commit by %q", line)
 				}
@@ -157,7 +157,7 @@ func TestDemoProject(t *testing.T) {
 				t.Errorf("package.json pins %v", pin)
 			}
 			for agent, wantCode := range map[string]int{"npm/10.9.0 node/v24.1.0": 1, "pnpm/12.26.0 npm/? node/v24.1.0": 0} {
-				cmd := exec.Command(node, "scripts/only-pnpm.js")
+				cmd := exec.CommandContext(t.Context(), node, "scripts/only-pnpm.js")
 				cmd.Dir, cmd.Env = dir, append(slices.Clone(env), "npm_config_user_agent="+agent)
 				out, err := cmd.CombinedOutput()
 				if exit := new(exec.ExitError); err != nil && !errors.As(err, &exit) {
