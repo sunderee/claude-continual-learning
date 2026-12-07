@@ -10,13 +10,20 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/sunderee/claude-continual-learning/solution/internal/instr"
 	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
 	"github.com/sunderee/claude-continual-learning/solution/internal/scope"
+	"github.com/sunderee/claude-continual-learning/solution/internal/state"
 )
 
 // maxRecall is the most learnings one recall returns.
 const maxRecall = 20
+
+// noteBudget is the most recall waits for the state lock to note what came
+// up; without the note, the answer still goes to Claude.
+const noteBudget = 200 * time.Millisecond
 
 // maxParseErrors is how many unreadable lines a recall names.
 const maxParseErrors = 5
@@ -40,7 +47,7 @@ type recallArgs struct {
 // nothing given, it lists every learning. It returns at most maxRecall,
 // and says how many more there are. No match is an empty result, not an
 // error.
-func (l *learnings) recall(_ context.Context, args jsontext.Value) (string, error) {
+func (l *learnings) recall(ctx context.Context, args jsontext.Value) (string, error) {
 	var a recallArgs
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", fmt.Errorf("the arguments do not fit the input schema: %w", err)
@@ -93,9 +100,21 @@ func (l *learnings) recall(_ context.Context, args jsontext.Value) (string, erro
 	default:
 		fmt.Fprintf(&b, "%d learnings match.", n)
 	}
+	var used []string
 	for _, h := range hits[:min(len(hits), maxRecall)] {
 		b.WriteString("\n\n")
 		describe(&b, h.e)
+		if instr.Counted(h.e) {
+			used = append(used, h.e.ID)
+		}
+	}
+	// What recall returns has come up, for the audit's list of learnings
+	// that never come up (#54). The count serves the audit; the answer
+	// goes to Claude whether or not it is kept.
+	if len(used) > 0 {
+		ctx, cancel := context.WithTimeout(ctx, noteBudget)
+		defer cancel()
+		_ = state.NewFolder(l.project, l.environ, nil).UpdateState(ctx, func(s *state.State) { s.Use(used...) })
 	}
 	if more := len(hits) - maxRecall; more > 0 {
 		fmt.Fprintf(&b, "\n\n%d more match and are not shown; narrow the query to see them.", more)

@@ -183,6 +183,8 @@ func TestStateRoundTrip(t *testing.T) {
 		s.Breaches["L-k7q2m9"] = 2
 		s.Deliveries["L-b3x8tt"] = 7
 		s.Checked["end-conditions"] = at
+		s.Sessions = 12
+		s.Used["L-b3x8tt"] = 11
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -191,7 +193,8 @@ func TestStateRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Breaches["L-k7q2m9"] != 2 || s.Deliveries["L-b3x8tt"] != 7 || !s.Checked["end-conditions"].Equal(at) {
+	if s.Breaches["L-k7q2m9"] != 2 || s.Deliveries["L-b3x8tt"] != 7 || !s.Checked["end-conditions"].Equal(at) ||
+		s.Sessions != 12 || s.Used["L-b3x8tt"] != 11 {
 		t.Errorf("State = %+v", s)
 	}
 	data := read(t, filepath.Join(stateDir(project), "state.json"))
@@ -461,6 +464,9 @@ func TestIDsAreChecked(t *testing.T) {
 		}
 		if err := f.UpdateState(ctx, func(s *State) { s.Deliveries[id]++ }); !errors.Is(err, ErrID) {
 			t.Errorf("Deliveries[%q]: got %v, want ErrID", id, err)
+		}
+		if err := f.UpdateState(ctx, func(s *State) { s.Used[id] = 1 }); !errors.Is(err, ErrID) {
+			t.Errorf("Used[%q]: got %v, want ErrID", id, err)
 		}
 		if err := f.UpdateSession(ctx, sessionID, func(s *Session) { s.Reminded = append(s.Reminded, id) }); !errors.Is(err, ErrID) {
 			t.Errorf("Reminded %q: got %v, want ErrID", id, err)
