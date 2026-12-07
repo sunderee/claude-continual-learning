@@ -169,6 +169,15 @@ unlock() {
 trap 'halt; rm -f "$tmp"; unlock' EXIT
 trap 'exit 1' HUP INT TERM
 
+# claim writes the launcher's id into the lock, which it then holds.
+# noclobber makes the shell create the file only if it is not there, so
+# of launchers that write at once, only one holds the lock.
+claim() {
+	set -C
+	printf '%s\n' "$$" 2>/dev/null >"$lock/pid" && held=yes
+	set +C
+	[ -n "$held" ]
+}
 # read_holder sets holder to the process id in the lock, or to nothing.
 read_holder() {
 	holder=
@@ -186,23 +195,17 @@ read_holder() {
 # its launcher was killed between making it and writing its id, or is
 # held up there. Such a lock is taken over by one launcher at a time,
 # under a second lock, and only if it still holds what was seen, since
-# another launcher may have taken it over already. Without sleep, after
-# 30 seconds, or at the third lock left over, a launcher gets the program
-# on its own, in a file of its own.
+# another launcher may have taken it over already. A lock without an id
+# is taken over by writing one's own id into it, so that a launcher held
+# up before writing its own finds that id, and waits like the others; any
+# other is removed. Without sleep, after 30 seconds, or at the third lock
+# left over, a launcher gets the program on its own, in a file of its own.
 waited=0
 taken=0
 blank=
 while :; do
-	# A lock is a launcher's once its id is in it. One held up between
-	# making the lock and writing its id may find it taken over by then.
-	# noclobber makes the shell create the file only if it is not there,
-	# so whichever launcher writes its id first holds the lock, and the
-	# other waits.
-	if mkdir "$lock" 2>/dev/null; then
-		set -C
-		printf '%s\n' "$$" 2>/dev/null >"$lock/pid" && held=yes
-		set +C
-		[ -z "$held" ] || break
+	if mkdir "$lock" 2>/dev/null && claim; then
+		break
 	fi
 	read_holder
 	stale=
@@ -220,6 +223,11 @@ while :; do
 		blank=
 		if mkdir "$lock.take" 2>/dev/null; then
 			seen=$holder
+			read_holder
+			if [ -z "$seen" ] && [ -z "$holder" ] && claim; then
+				rm -rf "$lock.take" 2>/dev/null
+				break
+			fi
 			read_holder
 			[ "$holder" != "$seen" ] || rm -rf "$lock" 2>/dev/null
 			rm -rf "$lock.take" 2>/dev/null
