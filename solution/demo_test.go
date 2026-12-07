@@ -2,6 +2,8 @@ package solution_test
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,27 +14,34 @@ import (
 	"github.com/sunderee/claude-continual-learning/solution/internal/cli"
 )
 
-// demoEnv is an environment whose own git settings get in the way of the
-// setup's commits: each commit is to be signed by a program that always
-// fails, and a hook refuses every commit.
-func demoEnv(t *testing.T) []string {
+// gitHooks are the hooks a commit, a branch switch or a ref update can
+// run.
+var gitHooks = []string{"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-checkout", "post-merge", "reference-transaction"}
+
+// demoEnv is an environment that gets in the way of the setup: git signs
+// each commit with a program that always fails, every hook leaves a mark
+// in home and fails, and CDPATH leads cd to a folder of the same name in
+// decoys.
+func demoEnv(t *testing.T, home, decoys string) []string {
 	t.Helper()
-	home := t.TempDir()
 	hooks := filepath.Join(home, "hooks")
 	if err := os.Mkdir(hooks, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
-		t.Fatal(err)
+	for _, name := range gitHooks {
+		hook := "#!/bin/sh\ntouch \"$HOME/ran-" + name + "\"\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(hooks, name), []byte(hook), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	config := "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n[core]\n\thooksPath = " + hooks + "\n"
 	if err := os.WriteFile(filepath.Join(home, "gitconfig"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		return strings.HasPrefix(kv, "GIT_") || strings.HasPrefix(kv, "HOME=")
+		return strings.HasPrefix(kv, "GIT_") || strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "CDPATH=")
 	})
-	return append(env, "HOME="+home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+filepath.Join(home, "gitconfig"))
+	return append(env, "HOME="+home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+filepath.Join(home, "gitconfig"), "CDPATH="+decoys)
 }
 
 // setupDemo runs demo/setup.sh with shell in dir, and returns its exit
@@ -46,28 +55,49 @@ func setupDemo(t *testing.T, shell, dir string, env []string, args ...string) (i
 	cmd := exec.Command(shell, append([]string{script}, args...)...)
 	cmd.Dir, cmd.Env = dir, env
 	out, err := cmd.CombinedOutput()
-	if _, ok := err.(*exec.ExitError); err != nil && !ok {
+	if exit := new(exec.ExitError); err != nil && !errors.As(err, &exit) {
 		t.Fatal(err)
 	}
 	return cmd.ProcessState.ExitCode(), string(out)
 }
 
 // TestDemoProject (#51): demo/setup.sh makes the project the demo video's
-// script needs, under each shell, in a folder whose name starts with a
-// dash and holds a space and a quote: history by two people whose
-// addresses can receive no mail, a redesign branch with a commit of its
-// own to merge, a CLAUDE.md line naming a script that is there to rename,
-// a clean tree, and a ledger doctor reads whole, with Ana's rule listed
-// as not having come up in 36 sessions. It refuses a folder that exists,
-// and changes nothing in it.
+// script needs, under each shell, in a new folder in a new folder, both
+// names starting with a dash, one holding a space and a quote: history by two
+// people whose addresses can receive no mail, a redesign branch with a
+// commit of its own to merge, a CLAUDE.md line naming a script that is
+// there to rename, tests that npm is refused and pnpm may run, a clean
+// tree, and a ledger doctor reads whole, with Ana's rule listed as not
+// having come up in 36 sessions. Nothing of the person's own git setup
+// or shell gets in the way: no hook runs, nothing is signed, and CDPATH
+// does not lead it elsewhere. It refuses a folder that exists, and
+// changes nothing in it.
 func TestDemoProject(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal("node is not installed; the demo test needs it")
+	}
 	for _, shell := range shells(t) {
 		t.Run(filepath.Base(shell), func(t *testing.T) {
 			t.Parallel()
-			env, parent, name := demoEnv(t), t.TempDir(), "-invoice desk's"
+			home, decoys, parent := t.TempDir(), t.TempDir(), t.TempDir()
+			name := filepath.Join("-demos", "-invoice desk's")
+			decoy := filepath.Join(decoys, name)
+			if err := os.MkdirAll(decoy, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			env := demoEnv(t, home, decoys)
 			dir := filepath.Join(parent, name)
 			if code, out := setupDemo(t, shell, parent, env, name); code != 0 || !strings.Contains(out, "invoice-desk is ready in") {
 				t.Fatalf("setup: exit %d\n%s", code, out)
+			}
+			for _, hook := range gitHooks {
+				if _, err := os.Stat(filepath.Join(home, "ran-"+hook)); err == nil {
+					t.Errorf("the %s hook ran", hook)
+				}
+			}
+			if left, err := os.ReadDir(decoy); err != nil || len(left) > 0 {
+				t.Errorf("CDPATH led the setup into another folder: %v, %v", left, err)
 			}
 			git := func(args ...string) string {
 				t.Helper()
@@ -80,6 +110,11 @@ func TestDemoProject(t *testing.T) {
 				return strings.TrimSpace(string(out))
 			}
 
+			if got, want := git("log", "--all", "--reverse", "--format=%s"), "Start invoice-desk\n"+
+				"Keep the export format the accounting import reads\n"+
+				"Redesign the plans: seats, and a business plan"; got != want {
+				t.Errorf("the commits are\n%s\nwant\n%s", got, want)
+			}
 			authors := git("log", "--all", "--format=%an <%ae>")
 			for _, line := range strings.Split(authors, "\n") {
 				if line != "Sam Rivera <sam@example.invalid>" && line != "Ana Novak <ana@example.invalid>" {
@@ -108,6 +143,30 @@ func TestDemoProject(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(dir, "scripts", "deploy.sh")); err != nil {
 				t.Error(err)
 			}
+			// Scene 4: npm is refused and pnpm may run, whatever pnpm
+			// version the person has, as nothing pins one.
+			pkg, err := os.ReadFile(filepath.Join(dir, "package.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var manifest map[string]any
+			if err := json.Unmarshal(pkg, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			if pin, ok := manifest["packageManager"]; ok {
+				t.Errorf("package.json pins %v", pin)
+			}
+			for agent, wantCode := range map[string]int{"npm/10.9.0 node/v24.1.0": 1, "pnpm/12.26.0 npm/? node/v24.1.0": 0} {
+				cmd := exec.Command(node, "scripts/only-pnpm.js")
+				cmd.Dir, cmd.Env = dir, append(slices.Clone(env), "npm_config_user_agent="+agent)
+				out, err := cmd.CombinedOutput()
+				if exit := new(exec.ExitError); err != nil && !errors.As(err, &exit) {
+					t.Fatal(err)
+				}
+				if code := cmd.ProcessState.ExitCode(); code != wantCode || wantCode == 1 && !strings.Contains(string(out), "ERR_PNPM_ONLY") {
+					t.Errorf("the pretest check as %q: exit %d, %q; want exit %d", agent, code, out, wantCode)
+				}
+			}
 			info, err := os.Stat(filepath.Join(dir, ".claude", "continual-learning"))
 			if err != nil {
 				t.Fatal(err)
@@ -131,7 +190,7 @@ func TestDemoProject(t *testing.T) {
 
 			// Run again on the same folder: refused, and nothing changes.
 			head := git("rev-parse", "HEAD")
-			if code, out := setupDemo(t, shell, parent, env, name); code != 1 || !strings.Contains(out, "exists") {
+			if code, out := setupDemo(t, shell, parent, env, name); code != 1 || !strings.Contains(out, "exists; give a new folder") {
 				t.Errorf("setup on a folder that exists: exit %d\n%s", code, out)
 			}
 			if got := git("rev-parse", "HEAD"); got != head {

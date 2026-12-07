@@ -9,7 +9,7 @@ The script for a screen recording of at most three minutes (#51). It shows each 
 3. The project starts with one learning, Ana's rule about `src/legacy/`, from October, and its state folder counts 40 sessions. That is what a project looks like after a few weeks with the plugin, and it is what the last scene needs. Say so in a caption; the counts are written by the setup script, not earned.
 4. Record in one take per scene and cut the waits. Claude's answers vary in wording; what each scene shows does not.
 5. Use `--permission-mode acceptEdits`, so file edits do not stop the take. Claude Code still asks before a write under `.claude/`; accept it.
-6. Scene 8 needs Ana's rule not to have come up. If a `recall` in an earlier scene returned it, its count starts again: record scene 8 in a fresh copy of the project.
+6. Scene 8 needs Ana's rule not to have come up. Its count starts again when a hook gives it to Claude, after a read or an edit of a file under `src/legacy/`, or when `recall` returns it, as Claude may after an audit. So keep earlier scenes away from `src/legacy/` and from the audit. If one of them touched it, record scene 8 in a fresh copy of the project.
 7. Nine scenes in three minutes is tight. If it runs long, cut scene 7 first: keeping no secret is a rule of the challenge, not one of the six jobs.
 
 To start over, delete the folder and run the setup script again.
@@ -38,7 +38,7 @@ Caption: "Said in passing, kept with who, when and why."
 
 > Leave src/web/pricing/ alone until the redesign branch is merged.
 
-Show the learning in `LEARNINGS.md` with `Until: branch redesign is merged`. Then, in a terminal:
+Show the learning in `LEARNINGS.md` with ``Until: branch `redesign` is merged``. Then, in a terminal:
 
 ```sh
 git merge --no-ff redesign -m "Merge the redesign"
@@ -79,6 +79,8 @@ Show Claude going straight to `pnpm test`.
 Caption: "A failure becomes a lesson, scoped to the command that failed."
 
 ### 5. Keep the instructions clean (1:55)
+
+Off camera first, so that the diff shows only this scene's change: `git add -A && git commit -qm "Scenes 1 to 4"`.
 
 > We're moving from date-fns to Luxon; Ana signed off.
 

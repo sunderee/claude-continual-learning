@@ -8,6 +8,8 @@
 # state folder is as after 40 sessions, the last one that gave Ana's
 # learning to Claude being the fourth, so the audit lists it (#54).
 set -eu
+# With CDPATH set, cd could go to another folder of the same name.
+unset CDPATH
 
 if [ "$#" -ne 1 ]; then
 	echo "usage: demo/setup.sh <folder that does not exist yet>" >&2
@@ -17,8 +19,17 @@ if [ -e "$1" ]; then
 	echo "demo/setup.sh: $1 exists; give a new folder" >&2
 	exit 1
 fi
-mkdir -p -- "$1"
+# The folder itself is made with a plain mkdir, which fails if it has
+# appeared since the check.
+mkdir -p -- "$(dirname -- "$1")"
+mkdir -- "$1"
 cd -- "$1"
+
+# The person's own git setup does not get in the way: no hook of theirs
+# runs, and no commit is signed.
+git() {
+	command git -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@"
+}
 
 # The people are made up, and their addresses can never receive mail.
 sam() {
@@ -29,12 +40,11 @@ ana() {
 	git config user.name "Ana Novak"
 	git config user.email "ana@example.invalid"
 }
-# A commit at a given date. The person's own git settings do not get in
-# its way: it is not signed, and their hooks do not run.
+# A commit at a given date.
 commit() {
 	date=$1
 	shift
-	GIT_AUTHOR_DATE="$date" GIT_COMMITTER_DATE="$date" git -c commit.gpgsign=false commit -q --no-verify "$@"
+	GIT_AUTHOR_DATE="$date" GIT_COMMITTER_DATE="$date" git commit -q "$@"
 }
 
 git init -q -b master
@@ -47,7 +57,6 @@ cat >package.json <<'EOF'
   "version": "0.3.0",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@10.0.0",
   "scripts": {
     "pretest": "node scripts/only-pnpm.js",
     "test": "node --test test/",
