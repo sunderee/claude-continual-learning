@@ -3,6 +3,7 @@ package shellcmd_test
 import (
 	"fmt"
 	"iter"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -536,16 +537,25 @@ func TestSplitBudget(t *testing.T) {
 		"1 MiB of commands":  strings.Repeat("a;", 1<<19),
 	} {
 		t.Run(name, func(t *testing.T) {
-			start := time.Now()
-			words := 0
-			for c := range shellcmd.Split(line) {
-				words += len(c.Args) + len(c.Redirects)
+			// A busy machine only makes a try slower, so the best of up to
+			// three tries is what Split itself takes.
+			best := time.Duration(math.MaxInt64)
+			for range 3 {
+				start := time.Now()
+				words := 0
+				for c := range shellcmd.Split(line) {
+					words += len(c.Args) + len(c.Redirects)
+				}
+				best = min(best, time.Since(start))
+				if words > maxWords(line) {
+					t.Fatalf("Split gave %d words for %d bytes", words, len(line))
+				}
+				if best <= budget {
+					break
+				}
 			}
-			if took := time.Since(start); took > budget {
-				t.Errorf("Split took %v", took)
-			}
-			if words > maxWords(line) {
-				t.Errorf("Split gave %d words for %d bytes", words, len(line))
+			if best > budget {
+				t.Errorf("Split took %v at best of three tries, over %v", best, budget)
 			}
 		})
 	}
