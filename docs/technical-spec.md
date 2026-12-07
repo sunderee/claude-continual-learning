@@ -492,6 +492,8 @@ Tests are written before the code they cover. Every issue names its positive, ne
 
 Unit, fuzz, contract, integration, launcher, release and adversarial tests run in CI on every push. End-to-end tests and evals need a Claude login and use real model calls, so they run locally before each release.
 
+The evals in `solution/evals/` are one or two cases for each job. A case's `seed.sh` builds its project in the empty folder the eval gives it: a small app, a git history, and for most cases a ledger already holding the learning the case needs. Claude Code does not load a `CLAUDE.md` the seed writes, so a case can rely only on what the plugin brings. Graders read files after the run, the answer, or the tools called, and one or two per case ask a model. `claude plugin eval` runs each case with the plugin and again without it, under the same graders, and reports both scores. `make evals` passes `--mocks off` and grants the plugin's tools, so the real tool server runs, with its hooks. A seeded rule about a branch that is already merged never ends, because the plugin never saw a commit of the branch's own ("End conditions and staleness"), so the case for an ending rule uses a date; the end-to-end tests cover merges. The README quotes the latest scores.
+
 Rules for the end-to-end driver, learned from probes:
 
 - The test project must live outside any Claude scratchpad, or its `CLAUDE.md` is not loaded.
