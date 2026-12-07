@@ -170,8 +170,9 @@ trap 'halt; rm -f "$tmp"; unlock' EXIT
 trap 'exit 1' HUP INT TERM
 
 # claim writes the launcher's id into the lock, which it then holds.
-# noclobber makes the shell create the file only if it is not there, so
-# of launchers that write at once, only one holds the lock.
+# noclobber makes the shell create the file only if it is not there, in
+# one step in dash and bash, so of launchers that write at once, only one
+# holds the lock.
 claim() {
 	set -C
 	printf '%s\n' "$$" 2>/dev/null >"$lock/pid" && held=yes

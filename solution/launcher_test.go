@@ -1460,8 +1460,9 @@ exec '%[3]s' "$@"`, swapped, live.Process.Pid, mkdir))
 // TestLauncherTakesOverALockWithoutAPid (#89): a lock that holds no
 // process id a second after it was seen is left from a launcher killed
 // between making it and writing its id, and is taken over, not waited
-// for until the 30 seconds are up. The launcher writes its own id into
-// it (#95).
+// for until the 30 seconds are up. How it is taken over, by writing the
+// launcher's own id into it, TestLauncherWaitsForASlowLauncher checks
+// (#95).
 func TestLauncherTakesOverALockWithoutAPid(t *testing.T) {
 	t.Parallel()
 	for _, shell := range shells(t) {
