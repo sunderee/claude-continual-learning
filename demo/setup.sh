@@ -17,8 +17,8 @@ if [ -e "$1" ]; then
 	echo "demo/setup.sh: $1 exists; give a new folder" >&2
 	exit 1
 fi
-mkdir -p "$1"
-cd "$1"
+mkdir -p -- "$1"
+cd -- "$1"
 
 # The people are made up, and their addresses can never receive mail.
 sam() {
@@ -29,10 +29,12 @@ ana() {
 	git config user.name "Ana Novak"
 	git config user.email "ana@example.invalid"
 }
+# A commit at a given date. The person's own git settings do not get in
+# its way: it is not signed, and their hooks do not run.
 commit() {
 	date=$1
 	shift
-	GIT_AUTHOR_DATE="$date" GIT_COMMITTER_DATE="$date" git commit -q "$@"
+	GIT_AUTHOR_DATE="$date" GIT_COMMITTER_DATE="$date" git -c commit.gpgsign=false commit -q --no-verify "$@"
 }
 
 git init -q -b master
