@@ -2,7 +2,10 @@ package tools
 
 import (
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/sunderee/claude-continual-learning/solution/internal/instr"
 )
 
 // Names Claude Code builds the full tool names from.
@@ -119,7 +122,8 @@ var catalog = []Tool{
 	{
 		Name: "audit",
 		Description: "Check the project's instruction files and the ledger for references to files or commands that no longer exist, likely duplicates, files over their line budget, " +
-			"lines of CLAUDE.md that apply only to some paths, and lines of learnings that have ended. Returns each finding with its file and line, so you can propose the edit to the person.",
+			"lines of CLAUDE.md that apply only to some paths, lines of learnings that have ended, and learnings that have not come up in the last " + strconv.Itoa(instr.UnusedAfter) + " sessions. " +
+			"Returns each finding with its file, and its line when it has one, so you can propose the change to the person.",
 		InputSchema: `{"type": "object", "properties": {}, "additionalProperties": false}`,
 		ReadOnly:    true,
 		Idempotent:  true,
