@@ -198,23 +198,27 @@ read_holder() {
 # another launcher may have taken it over already. A lock without an id
 # is taken over by writing one's own id into it, so that a launcher held
 # up before writing its own finds that id, and waits like the others. A
-# lock with a dead launcher's id is removed, and so is one whose pid file
-# is still empty at a second try, since noclobber cannot write into it.
-# Without sleep, after 30 seconds, or at the third lock left over, a
-# launcher gets the program on its own, in a file of its own.
+# lock with a dead launcher's id is removed. One with an empty pid file,
+# which noclobber cannot write into, may be a live launcher's that is
+# writing its id, so it is left for the sweep. Without sleep, after 30
+# seconds, or at the third lock left over, a launcher gets the program on
+# its own, in a file of its own.
 waited=0
 taken=0
 blank=
-empty=
 while :; do
-	if mkdir "$lock" 2>/dev/null && claim; then
-		break
+	if mkdir "$lock" 2>/dev/null; then
+		claim && break
+		# It made the lock but could not write its id. Unless another
+		# launcher took the lock over meanwhile, the disk may be full,
+		# and it goes on on its own.
+		read_holder
+		[ -n "$holder" ] || break
 	fi
 	read_holder
 	stale=
 	if [ -n "$holder" ]; then
 		blank=
-		empty=
 		kill -0 "$holder" 2>/dev/null || stale=yes
 	elif [ -n "$blank" ]; then
 		stale=yes
@@ -230,19 +234,9 @@ while :; do
 			read_holder
 			if [ -n "$seen" ]; then
 				[ "$holder" != "$seen" ] || rm -rf "$lock" 2>/dev/null
-			elif [ -z "$holder" ]; then
-				if claim; then
-					rm -rf "$lock.take" 2>/dev/null
-					break
-				fi
-				# An empty pid file may be a live launcher's that
-				# is writing its id.
-				if [ -n "$empty" ]; then
-					rm -rf "$lock" 2>/dev/null
-					empty=
-				else
-					empty=yes
-				fi
+			elif [ -z "$holder" ] && claim; then
+				rm -rf "$lock.take" 2>/dev/null
+				break
 			fi
 			rm -rf "$lock.take" 2>/dev/null
 			continue

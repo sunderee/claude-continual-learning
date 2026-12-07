@@ -1460,37 +1460,81 @@ exec '%[3]s' "$@"`, swapped, live.Process.Pid, mkdir))
 // TestLauncherTakesOverALockWithoutAPid (#89): a lock that holds no
 // process id a second after it was seen is left from a launcher killed
 // between making it and writing its id, and is taken over, not waited
-// for until the 30 seconds are up. A lock with no pid file gets the
-// launcher's id; one with an empty pid file, which noclobber cannot
-// write into, is removed when it is still empty at a second takeover
-// (#95).
+// for until the 30 seconds are up. The launcher writes its own id into
+// it (#95).
 func TestLauncherTakesOverALockWithoutAPid(t *testing.T) {
 	t.Parallel()
 	for _, shell := range shells(t) {
-		for _, empty := range []bool{false, true} {
-			name := filepath.Base(shell) + "/no pid file"
-			if empty {
-				name = filepath.Base(shell) + "/an empty pid file"
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "curl", "shasum", "sleep")
+			w.lockBy(0, 0)
+			res := w.run("", "hook")
+			w.wantRan(res, "", "hook")
+			if res.elapsed > 5*time.Second {
+				t.Errorf("the launcher ran after %v, want within a few seconds", res.elapsed)
 			}
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				w := newWorld(t, shell, "curl", "shasum", "sleep")
-				w.lockBy(0, 0)
-				if empty {
-					if err := os.WriteFile(filepath.Join(w.cacheDir(), ".lock", "pid"), nil, 0o600); err != nil {
-						t.Fatal(err)
-					}
-				}
-				res := w.run("", "hook")
-				w.wantRan(res, "", "hook")
-				if res.elapsed > 10*time.Second {
-					t.Errorf("the launcher ran after %v, want within a few seconds", res.elapsed)
-				}
-				if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
-					t.Errorf("the cache holds %q, want only the program", got)
-				}
-			})
-		}
+			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+				t.Errorf("the cache holds %q, want only the program", got)
+			}
+		})
+	}
+}
+
+// TestLauncherLeavesALockWithAnEmptyPidFile (#95): an empty pid file may be
+// a live launcher's that is writing its id, and noclobber cannot write
+// into it, so the lock is left for the sweep. After its tries the launcher
+// gets the program on its own, well within the 30 seconds.
+func TestLauncherLeavesALockWithAnEmptyPidFile(t *testing.T) {
+	t.Parallel()
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "curl", "shasum", "sleep")
+			w.lockBy(0, 0)
+			pid := filepath.Join(w.cacheDir(), ".lock", "pid")
+			if err := os.WriteFile(pid, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			res := w.run("", "hook")
+			w.wantRan(res, "", "hook")
+			if res.elapsed > 10*time.Second {
+				t.Errorf("the launcher ran after %v, want within a few seconds", res.elapsed)
+			}
+			if got := w.cached(); !slices.Equal(got, []string{".lock", hostAsset}) {
+				t.Errorf("the cache holds %q, want the lock left and the program", got)
+			}
+			if data, err := os.ReadFile(pid); err != nil || len(data) != 0 {
+				t.Errorf("the pid file holds %q (%v), want it left empty", data, err)
+			}
+		})
+	}
+}
+
+// TestLauncherGoesOnWhenItCannotWriteItsId (#95): a launcher that made the
+// lock but cannot write its id into it, as on a full disk, and finds no
+// other launcher's id there, goes on on its own at once.
+func TestLauncherGoesOnWhenItCannotWriteItsId(t *testing.T) {
+	t.Parallel()
+	mkdir, err := exec.LookPath("mkdir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "curl", "shasum", "sleep")
+			// A folder where the pid file would go makes the write fail.
+			w.fakeTool("mkdir", fmt.Sprintf(`'%[1]s' "$@" || exit
+case $1 in
+*/.lock) '%[1]s' "$1/pid" ;;
+esac`, mkdir))
+			res := w.run("", "hook")
+			w.wantRan(res, "", "hook")
+			if res.elapsed > 2*time.Second {
+				t.Errorf("the launcher ran after %v, want at once", res.elapsed)
+			}
+		})
 	}
 }
 
@@ -1585,9 +1629,9 @@ esac`, mkdir, slow, goOn, sleep, reached))
 
 // TestLauncherWaitsForAnIdBeingWritten (#95): a lock whose pid file is
 // empty may be a live launcher's that is writing its id, so a launcher
-// that cannot write its own there does not remove the lock at once. Here
-// the id appears just after the first try, and the launcher waits for
-// that launcher to end.
+// that cannot write its own there does not remove the lock. Here the id
+// appears just after the first try, and the launcher waits for that
+// launcher to end.
 func TestLauncherWaitsForAnIdBeingWritten(t *testing.T) {
 	t.Parallel()
 	rm, err := exec.LookPath("rm")
