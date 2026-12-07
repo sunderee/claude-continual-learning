@@ -8,7 +8,8 @@
 #      or .cache/<version>/ in the plugin folder when that variable is unset.
 #   3. If it is not there yet, it is downloaded from GitHub Releases with
 #      curl or wget, in at most 20 seconds, checked against checksums.txt,
-#      and moved into place.
+#      and moved into place. Launchers that start together share one
+#      download: the others wait for the first.
 #   4. If that fails and Go is installed, it is built from the source here.
 #   5. If nothing works, the launcher prints one line saying why and exits 0,
 #      so the session carries on without the plugin. At session start it
@@ -18,8 +19,9 @@
 # no network is not slowed down on every hook call.
 #
 # It is POSIX sh, and is tested under dash and bash 3.2. It needs uname,
-# mkdir, mv, rm, chmod, cat and find, curl or wget (and sleep, to stop a
-# wget that runs too long), and sha256sum or shasum.
+# mkdir, mv, rm, chmod, cat and find, curl or wget, sha256sum or shasum,
+# and sleep, to wait for another launcher's download and to stop a wget
+# that runs too long.
 # docs/technical-spec.md, "Distribution and the launcher".
 
 readme=https://github.com/sunderee/claude-continual-learning#readme
@@ -102,31 +104,37 @@ else
 fi
 bin=$cache/$asset
 
-# A launcher killed outright cannot remove its partial download, and its
-# download may go on writing it for the rest of its 20 seconds. A partial
-# file nothing has written to for over a minute was left that way, and is
-# removed; a newer one may be another launcher's download in progress.
-# With no partial file, this starts no process.
-for part in "$cache"/.part.*; do
-	[ -e "$part" ] && find "$cache" -name '.part.*' -mmin +1 -exec rm -f {} + 2>/dev/null
-	break
+# A launcher killed outright cannot remove its partial download or its
+# locks, and its download may go on writing for the rest of its 20
+# seconds. A partial file nothing has written to for over a minute, or a
+# lock over a minute old, was left that way, and is removed; a newer one
+# may be another launcher's download in progress. With neither, this
+# starts no process.
+for left in "$cache"/.part.* "$cache"/.lock "$cache"/.lock.take; do
+	if [ -e "$left" ]; then
+		find "$cache" \( -name '.part.*' -o -name .lock -o -name .lock.take \) -mmin +1 -exec rm -rf {} + 2>/dev/null
+		break
+	fi
 done
 if [ -f "$bin" ] && [ -x "$bin" ]; then
 	exec "$bin" "$@"
 fi
 
-# After a failure, wait. The marker holds the reason, which is shown again
-# if it is still plain text.
+# After a failure, wait. lately reports whether the last try failed less
+# than 10 minutes ago, and sets reason to say so. The marker holds the
+# reason, which is shown again if it is still plain text.
 failed=$cache/failed
-if [ -f "$failed" ] && [ -n "$(find "$failed" -mmin -10 2>/dev/null)" ]; then
+lately() {
+	[ -f "$failed" ] && [ -n "$(find "$failed" -mmin -10 2>/dev/null)" ] || return 1
 	reason=
 	IFS= read -r reason 2>/dev/null <"$failed"
 	case $reason in
 	'' | *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\ .,:\(\)/_-]*)
 		reason='it could not get its program' ;;
 	esac
-	give_up "$reason when it last tried, less than 10 minutes ago; it tries again 10 minutes after that"
-fi
+	reason="$reason when it last tried, less than 10 minutes ago; it tries again 10 minutes after that"
+}
+lately && give_up "$reason"
 
 mkdir -p "$cache" 2>/dev/null || give_up 'it cannot make the folder it keeps its program in'
 tmp=$cache/.part.$$
@@ -146,8 +154,82 @@ halt() {
 	child=
 	watchdog=
 }
-trap 'halt; rm -f "$tmp"' EXIT
+lock=$cache/.lock
+held=
+# unlock removes the lock if this launcher holds it and it still holds
+# this launcher's process id. A sweep may have removed it, over a minute
+# old, and another launcher made a new one.
+unlock() {
+	[ -n "$held" ] || return 0
+	held=
+	mine=
+	IFS= read -r mine 2>/dev/null <"$lock/pid"
+	[ "$mine" != "$$" ] || rm -rf "$lock" 2>/dev/null
+}
+trap 'halt; rm -f "$tmp"; unlock' EXIT
 trap 'exit 1' HUP INT TERM
+
+# read_holder sets holder to the process id in the lock, or to nothing.
+read_holder() {
+	holder=
+	IFS= read -r holder 2>/dev/null <"$lock/pid"
+	case $holder in
+	*[!0123456789]*) holder= ;;
+	esac
+}
+
+# Launchers that start together, as the SessionStart hook's and the tool
+# server's do on a first run, share one download. The first takes the
+# lock, a folder that holds its process id; the others wait until they can
+# take it, checking each second. A lock is left over when its launcher is
+# gone, or when it held no process id a second ago and still holds none:
+# its launcher was killed between making it and writing its id. Such a
+# lock is taken over by one launcher at a time, under a second lock, and
+# only if it still holds what was seen, since another launcher may have
+# taken it over already. Without sleep, after 30 seconds, or at the third
+# lock left over, a launcher gets the program on its own, in a file of
+# its own.
+waited=0
+taken=0
+blank=
+while :; do
+	if mkdir "$lock" 2>/dev/null; then
+		held=yes
+		printf '%s\n' "$$" 2>/dev/null >"$lock/pid"
+		break
+	fi
+	read_holder
+	stale=
+	if [ -n "$holder" ]; then
+		blank=
+		kill -0 "$holder" 2>/dev/null || stale=yes
+	elif [ -n "$blank" ]; then
+		stale=yes
+	else
+		blank=yes
+	fi
+	if [ -n "$stale" ]; then
+		[ "$taken" -lt 2 ] || break
+		taken=$((taken + 1))
+		blank=
+		if mkdir "$lock.take" 2>/dev/null; then
+			seen=$holder
+			read_holder
+			[ "$holder" != "$seen" ] || rm -rf "$lock" 2>/dev/null
+			rm -rf "$lock.take" 2>/dev/null
+			continue
+		fi
+	fi
+	[ "$waited" -lt 30 ] && sleep 1 2>/dev/null || break
+	waited=$((waited + 1))
+done
+# What the launcher waited for may be done: the program is in place, or
+# it failed.
+if [ -f "$bin" ] && [ -x "$bin" ]; then
+	unlock
+	exec "$bin" "$@"
+fi
+lately && give_up "$reason"
 
 # 3. The download. It sets why when it fails.
 download() {
@@ -257,6 +339,7 @@ fi
 if [ "$ok" = yes ]; then
 	if chmod 755 "$tmp" && mv -f "$tmp" "$bin"; then
 		rm -f "$failed"
+		unlock
 		exec "$bin" "$@"
 	fi
 	reason='it could not put its program in place'
