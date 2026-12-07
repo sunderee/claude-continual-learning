@@ -12,8 +12,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the run of the older one. Each
+# push to master has a group of its own, so every merge gets a finished
+# run, the commit a release is tagged on included.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 env:
