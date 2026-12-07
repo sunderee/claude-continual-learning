@@ -352,20 +352,21 @@ func TestLauncherUsesTheCache(t *testing.T) {
 	}
 }
 
-// TestLauncherFastPath: with the binary cached, the launcher adds little to
-// the time of a hook call.
-func TestLauncherFastPath(t *testing.T) {
+// TestLauncherFastPathBudget: with the binary cached, the launcher adds
+// little to the time of a hook call. It measures time, so it runs on its
+// own, not in parallel with the other launcher tests, and make test runs
+// it once more without the race detector.
+func TestLauncherFastPathBudget(t *testing.T) {
 	for _, shell := range shells(t) {
 		t.Run(filepath.Base(shell), func(t *testing.T) {
-			t.Parallel()
 			w := newWorld(t, shell, "curl", "shasum")
 			w.run("", "hook")
 			var times []time.Duration
 			for range 3 {
 				times = append(times, w.run("", "hook").elapsed)
 			}
-			if best := slices.Min(times); best > 50*time.Millisecond {
-				t.Errorf("the fastest of three cached runs took %v, over 50ms", best)
+			if best := slices.Min(times); best > fastPathBudget {
+				t.Errorf("the fastest of three cached runs took %v, over %v", best, fastPathBudget)
 			}
 		})
 	}
