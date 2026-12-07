@@ -54,7 +54,7 @@ const intro = `This project keeps its decisions, rules and lessons in LEARNINGS.
 - recall: before answering why the project does something, and before going against something that looks deliberate. It finds every learning, scoped and ended ones included.
 - end: when a learning's condition is met, or the person says it no longer applies.
 - guard: when the person says a rule keeps being broken.
-- audit: to check the instruction files and the ledger for stale references, duplicates and length.`
+- audit: to check the instruction files and the ledger for stale references, duplicates, length and learnings that never come up.`
 
 // SessionStart returns the brief for the start of a session, after a
 // /clear and after compaction. It holds at most MaxRunes characters and

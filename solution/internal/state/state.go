@@ -34,6 +34,21 @@ type State struct {
 	// prints it, which the secret check does not read: it would take any
 	// commit id for a random secret, and the file holds nothing else here.
 	Tips map[string]string `json:"tips,omitempty"`
+	// Sessions counts the sessions started in the project on this
+	// machine: the SessionStart events whose source is startup.
+	Sessions int `json:"sessions,omitzero"`
+	// Used holds, by learning id, the value of Sessions when the learning
+	// last came up: a hook gave it to Claude, or recall returned it. A
+	// learning the audit may propose to end gets its first value at the
+	// start of the first session that sees it (#54).
+	Used map[string]int `json:"used,omitempty"`
+}
+
+// Use notes that the learnings ids came up in the current session.
+func (s *State) Use(ids ...string) {
+	for _, id := range ids {
+		s.Used[id] = s.Sessions
+	}
 }
 
 func (s *State) init() {
@@ -49,13 +64,16 @@ func (s *State) init() {
 	if s.Tips == nil {
 		s.Tips = map[string]string{}
 	}
+	if s.Used == nil {
+		s.Used = map[string]int{}
+	}
 }
 
 // ids returns the keys in the order the file holds them, so that the
 // secret check sees as neighbours the keys a reader sees as neighbours.
 func (s *State) ids() []string {
 	return slices.Concat(slices.Sorted(maps.Keys(s.Breaches)), slices.Sorted(maps.Keys(s.Deliveries)),
-		slices.Sorted(maps.Keys(s.Checked)), slices.Sorted(maps.Keys(s.Tips)))
+		slices.Sorted(maps.Keys(s.Checked)), slices.Sorted(maps.Keys(s.Tips)), slices.Sorted(maps.Keys(s.Used)))
 }
 
 // commitID is what a value of State.Tips must be: a commit id as git

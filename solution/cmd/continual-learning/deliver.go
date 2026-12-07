@@ -83,6 +83,7 @@ func (d *deliverer) give(ctx context.Context, session, header string, es []ledge
 	if err := d.folder.UpdateState(ctx, func(st *state.State) {
 		for _, e := range listed {
 			st.Deliveries[e.ID]++
+			st.Use(e.ID)
 		}
 	}); err != nil {
 		// The count serves the audit; the learnings still reach Claude.

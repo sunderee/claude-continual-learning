@@ -206,7 +206,7 @@ The store in `internal/ledger` is the only code that reads or writes the file; a
 
 | File | Holds |
 |---|---|
-| `state.json` | Breach counts per guard, delivery counts per learning, time of the last checks, and, for each learning with a branch condition, the last commit seen on the branch outside the default branch |
+| `state.json` | Breach counts per guard, delivery counts per learning, time of the last checks, for each learning with a branch condition the last commit seen on the branch outside the default branch, and the count of sessions with, for each learning a hook gives, the session it last came up in (#54) |
 | `sessions/<session id>.json` | Per-session flags: reminders already given and when the last was, the last 10 shell commands that failed with an excerpt of each error and a later command that worked, learnings already delivered, learnings that ended at a `Stop` and that Claude has not been told of. Removed after 14 days. |
 | `errors.log` | The program's own errors, one line each. At 256 KiB it becomes `errors.log.old`, replacing the one before. |
 | `lock` | Nothing. Every change to `state.json`, a session file or `LEARNINGS.md` holds an advisory lock on it. |
@@ -396,9 +396,18 @@ The audit, which the `audit` tool and `doctor` both report, finds:
 - `CLAUDE.md`, `CLAUDE.local.md` or `.claude/CLAUDE.md` over its budget of 200 lines, since Claude Code loads them whole in every session;
 - lines of those files that apply only to some paths, which belong in a file under `.claude/rules/`: a line that opens by naming a path, as "In `src/api/`, validate every request body", or "Under src/web:";
 - lines that name a learning that has ended;
-- references to what is gone, of learnings and of lines, as "End conditions and staleness" says.
+- references to what is gone, of learnings and of lines, as "End conditions and staleness" says;
+- learnings that have not come up in the last 30 sessions, as "Learnings that never come up" says.
 
 The session-start brief gives a notice for a root instruction file over its budget, which names the lines that apply only to some paths and proposes the file under `.claude/rules/` to move them to.
+
+### Learnings that never come up
+
+A learning that never comes up may no longer matter, and it still costs a place in the ledger and in every comparison (#54). The plugin can tell when a learning comes up only when a hook gives it to Claude or `recall` returns it: an active learning that applies to paths, commands or a task, has no guard, and lives in no instruction file. The others are never listed. One that applies everywhere is in every brief. A guarded rule that is obeyed is never given. One that lives in an instruction file is loaded by Claude Code.
+
+`state.json` counts the sessions started in the project on this machine, the `SessionStart` events whose source is `startup`; resuming, `/clear` and compaction go on a session. For each learning it counts, it keeps the session the learning last came up in: a hook's delivery, or a `recall` that lists it. A learning gets its first value at the start of the first session that sees it, so a new learning, or a fresh clone, starts its count then. The value of a learning that is no longer counted is dropped. A session is counted only when the ledger can be read whole and holds a learning to count, so a project with nothing to count gets no state folder.
+
+The audit lists each counted learning that has not come up in the last 30 sessions, with its kind and scope, and tells Claude to ask the person whether it still matters, and to end it only if they say so, with their reason. Nothing ends on its own. The counts are per machine, since the state folder is not in git, so a learning a teammate's sessions use may still be listed. `recall` keeps its note in the state folder, which is the plugin's own record, not a change to the project, so the tool stays marked read-only.
 
 ## Secret checks
 

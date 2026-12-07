@@ -13,6 +13,7 @@ import (
 	"github.com/sunderee/claude-continual-learning/solution/internal/gitx"
 	"github.com/sunderee/claude-continual-learning/solution/internal/ledger"
 	"github.com/sunderee/claude-continual-learning/solution/internal/stale"
+	"github.com/sunderee/claude-continual-learning/solution/internal/state"
 )
 
 // Budget is the most lines a root instruction file should hold. Claude
@@ -35,6 +36,7 @@ const (
 	OverBudget Kind = "over budget" // a root file longer than Budget
 	Scoped     Kind = "scoped"      // a line of a root file that applies to some paths only
 	Ended      Kind = "ended"       // a line that holds a learning that has ended
+	NotUsed    Kind = "unused"      // a learning that has not come up in UnusedAfter sessions
 )
 
 // A Finding is one thing the audit reports.
@@ -81,6 +83,11 @@ func Audit(ctx context.Context, project string, environ []string, l *ledger.Ledg
 		out = append(out, Finding{Kind: Ended, File: lo.Line.File, Line: lo.Line.Number, ID: lo.Entry.ID, Text: leftoverText(lo)})
 	}
 	out = append(out, StaleRefs(ctx, p, project, environ, l)...)
+	// The counts of when learnings came up live in the state folder. One
+	// that cannot be read leaves them out: the brief reports it.
+	if st, err := state.NewFolder(project, environ, nil).State(ctx); err == nil {
+		out = append(out, Unused(l, st)...)
+	}
 	return out, nil
 }
 
