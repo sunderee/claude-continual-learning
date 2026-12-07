@@ -1266,11 +1266,17 @@ func TestSetHomes(t *testing.T) {
 		t.Error("SetHomes rewrote the file, though nothing changed")
 	}
 
-	// A refused file: nothing is written.
+	// A refused file: nothing is written. It is refused whatever the id,
+	// even one the ledger does not hold or has ended, and the error names
+	// the learning.
 	for _, bad := range []string{"README.md", ".claude/rules/../x.md", "CLAUDE.md\n- Guard: remind"} {
-		done, err = newStore(dir).SetHomes(ctx, map[string]string{"L-t6w3j8": ".claude/rules/migrations.md", "L-2v9c4x": bad})
-		if fe, ok := errors.AsType[*ledger.FieldError](err); !ok || fe.Field != "lives in" || done != nil {
-			t.Errorf("SetHomes to %q gave %v, %v; want a *FieldError for lives in", bad, done, err)
+		for _, id := range []string{"L-2v9c4x", "L-q1z5n0", "L-zzzzzz"} {
+			done, err = newStore(dir).SetHomes(ctx, map[string]string{"L-t6w3j8": ".claude/rules/migrations.md", id: bad})
+			if fe, ok := errors.AsType[*ledger.FieldError](err); !ok || fe.Field != "lives in" || done != nil {
+				t.Errorf("SetHomes of %s to %q gave %v, %v; want a *FieldError for lives in", id, bad, done, err)
+			} else if !strings.Contains(err.Error(), id) {
+				t.Errorf("SetHomes of %s to %q gave %q, which does not name the learning", id, bad, err)
+			}
 		}
 	}
 	if ledgerIn(t, dir) != base {
