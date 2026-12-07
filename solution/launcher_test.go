@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -428,25 +429,35 @@ func TestLauncherWithoutPluginData(t *testing.T) {
 	}
 }
 
+// needTools skips the test when a tool is not installed, except on Linux
+// CI, where every case must run: a skip does not show in CI's output.
+func needTools(t *testing.T, tools ...string) {
+	t.Helper()
+	for _, tool := range tools {
+		if _, err := exec.LookPath(tool); err != nil {
+			if runtime.GOOS == "linux" && os.Getenv("CI") != "" {
+				t.Fatalf("%s is not installed on this CI runner, which must run every case", tool)
+			}
+			t.Skipf("%s is not installed here; CI runs this case on Linux", tool)
+		}
+	}
+}
+
 // TestLauncherTools: each downloader and each checksum tool works alone.
+// wget comes with sleep, which its watchdog needs.
 func TestLauncherTools(t *testing.T) {
 	t.Parallel()
 	for _, tools := range [][]string{{"curl", "shasum"}, {"curl", "sha256sum"}, {"wget", "shasum"}, {"wget", "sha256sum"}} {
 		t.Run(strings.Join(tools, "+"), func(t *testing.T) {
-			for _, tool := range tools {
-				if _, err := exec.LookPath(tool); err != nil {
-					// A skip does not show in CI's output, so on Linux CI,
-					// where every case must run, a missing tool fails.
-					if runtime.GOOS == "linux" && os.Getenv("CI") != "" {
-						t.Fatalf("%s is not installed on this CI runner, which must run every case", tool)
-					}
-					t.Skipf("%s is not installed here; CI runs this case on Linux", tool)
-				}
-			}
+			needTools(t, tools...)
 			for _, shell := range shells(t) {
 				t.Run(filepath.Base(shell), func(t *testing.T) {
 					t.Parallel()
-					w := newWorld(t, shell, tools...)
+					world := tools
+					if tools[0] == "wget" {
+						world = append(slices.Clone(tools), "sleep") // for wget's watchdog
+					}
+					w := newWorld(t, shell, world...)
 					w.wantRan(w.run("", "hook"), "", "hook")
 				})
 			}
@@ -573,11 +584,11 @@ func TestLauncherTellsClaude(t *testing.T) {
 	}
 }
 
-func TestLauncherBuildsFromSource(t *testing.T) {
-	t.Parallel()
-	source := func(w *world) {
-		w.writeFile("go.mod", "module example.com/fake\n\ngo 1.27\n")
-		w.writeFile("cmd/continual-learning/main.go", `package main
+// source puts in the plugin folder a program that prints "built from
+// source" and its arguments.
+func source(w *world) {
+	w.writeFile("go.mod", "module example.com/fake\n\ngo 1.27\n")
+	w.writeFile("cmd/continual-learning/main.go", `package main
 
 import (
 	"fmt"
@@ -586,7 +597,10 @@ import (
 
 func main() { fmt.Println("built from source", os.Args[1:]) }
 `)
-	}
+}
+
+func TestLauncherBuildsFromSource(t *testing.T) {
+	t.Parallel()
 	for _, shell := range shells(t) {
 		t.Run(filepath.Base(shell), func(t *testing.T) {
 			t.Parallel()
@@ -609,6 +623,19 @@ func main() { fmt.Println("built from source", os.Args[1:]) }
 				w.setServe(func(rw http.ResponseWriter, _ *http.Request) { http.Error(rw, "gone", http.StatusInternalServerError) })
 				if res := w.run("", "hook"); res.code != 0 || res.stdout != "built from source [hook]\n" {
 					t.Errorf("exit %d, stdout %q, stderr %q", res.code, res.stdout, res.stderr)
+				}
+			})
+			// What a failed download left is no program, and go build
+			// would not write over it.
+			t.Run("the download is not the program", func(t *testing.T) {
+				w := newWorld(t, shell, "curl", "shasum", "go")
+				source(w)
+				w.setServe(w.release(fakeProgram + "\n"))
+				if res := w.run("", "hook"); res.code != 0 || res.stdout != "built from source [hook]\n" {
+					t.Errorf("exit %d, stdout %q, stderr %q", res.code, res.stdout, res.stderr)
+				}
+				if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+					t.Errorf("the cache holds %q", got)
 				}
 			})
 			t.Run("the build fails too", func(t *testing.T) {
@@ -782,6 +809,326 @@ func TestLauncherCleansUpWhenStopped(t *testing.T) {
 			_ = cmd.Wait()
 			if got := w.cached(); len(got) != 0 {
 				t.Errorf("the cache holds %q after the launcher was stopped", got)
+			}
+		})
+	}
+}
+
+// downloadCap is how long a download may take in all: docs/technical-spec.md,
+// "Distribution and the launcher".
+const downloadCap = 20 * time.Second
+
+// stall makes the release server send the first bytes of this version's
+// file and then one more byte a second, so that a download never ends of
+// itself and neither curl's nor wget's wait for the network runs out. The
+// channel it returns gets a value when a request ends, as when its
+// downloader stops.
+func (w *world) stall() <-chan struct{} {
+	ended := make(chan struct{}, 16)
+	w.setServe(func(rw http.ResponseWriter, r *http.Request) {
+		defer func() { ended <- struct{}{} }()
+		rw.Header().Set("Content-Length", fmt.Sprint(100*len(fakeProgram)))
+		for chunk := fakeProgram[:10]; ; chunk = "x" {
+			if _, err := rw.Write([]byte(chunk)); err != nil {
+				return
+			}
+			rw.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	})
+	return ended
+}
+
+// waitForPart waits for a partial file in the cache, and returns its path.
+func (w *world) waitForPart() string {
+	w.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		for _, name := range w.cached() {
+			if strings.HasPrefix(name, ".part.") {
+				return filepath.Join(w.cacheDir(), name)
+			}
+		}
+	}
+	w.t.Fatal("no partial file appeared")
+	return ""
+}
+
+// wantEnded checks that a request to the release server ended soon.
+func wantEnded(t *testing.T, ended <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Error("the download goes on")
+	}
+}
+
+// recordPIDs makes wget a stand-in that never ends and sleep one that
+// sleeps, both of which add their process id to a file, whose path it
+// returns. The stand-in for wget makes the file it is to write.
+func (w *world) recordPIDs() string {
+	w.t.Helper()
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	pids := filepath.Join(w.t.TempDir(), "pids")
+	record := "echo $$ >>'" + pids + "'\n"
+	w.fakeTool("wget", record+`while [ $# -gt 0 ]; do [ "$1" = -O ] && : >"$2"; shift; done`+"\nexec '"+sleep+"' 600")
+	w.fakeTool("sleep", record+"exec '"+sleep+"' \"$@\"")
+	return pids
+}
+
+// wantGone checks that none of the processes whose ids are in the file
+// pids still runs.
+func wantGone(t *testing.T, pids string, want int) {
+	t.Helper()
+	data, err := os.ReadFile(pids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) != want {
+		t.Errorf("%d processes recorded, want %d: %q", len(fields), want, fields)
+	}
+	for _, f := range fields {
+		var pid int
+		if _, err := fmt.Sscan(f, &pid); err != nil {
+			t.Fatal(err)
+		}
+		// An orphan is reaped by the system, which takes a moment.
+		deadline := time.Now().Add(3 * time.Second)
+		for syscall.Kill(pid, 0) == nil {
+			if time.Now().After(deadline) {
+				t.Errorf("process %d still runs", pid)
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
+// TestLauncherCapsTheDownload is #66: a download that goes on and on is
+// stopped after 20 seconds in all, so that a first run holds up the start
+// of a session no longer. With Go installed, the launcher then builds from
+// source, within the 30 seconds Claude Code gives the tool server to
+// start.
+func TestLauncherCapsTheDownload(t *testing.T) {
+	skipIfShort(t)
+	t.Parallel()
+	capped := func(t *testing.T, res launched) {
+		t.Helper()
+		if res.elapsed < downloadCap-time.Second || res.elapsed > downloadCap+5*time.Second {
+			t.Errorf("the launcher gave up after %v, want about %v", res.elapsed, downloadCap)
+		}
+	}
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			t.Run("curl", func(t *testing.T) {
+				t.Parallel()
+				w := newWorld(t, shell, "curl", "shasum")
+				ended := w.stall()
+				res := w.run("", "hook")
+				w.wantInactive(res, "download")
+				capped(t, res)
+				wantEnded(t, ended)
+				if got := w.cached(); !slices.Equal(got, []string{"failed"}) {
+					t.Errorf("the cache holds %q", got)
+				}
+			})
+			t.Run("wget", func(t *testing.T) {
+				needTools(t, "wget")
+				t.Parallel()
+				w := newWorld(t, shell, "wget", "sleep", "shasum")
+				ended := w.stall()
+				res := w.run("", "hook")
+				w.wantInactive(res, "download")
+				capped(t, res)
+				wantEnded(t, ended)
+				if got := w.cached(); !slices.Equal(got, []string{"failed"}) {
+					t.Errorf("the cache holds %q", got)
+				}
+			})
+			t.Run("a wget that never ends", func(t *testing.T) {
+				t.Parallel()
+				w := newWorld(t, shell, "shasum")
+				pids := w.recordPIDs()
+				res := w.run("", "hook")
+				w.wantInactive(res, "download")
+				capped(t, res)
+				wantGone(t, pids, 2)
+				if got := w.cached(); !slices.Equal(got, []string{"failed"}) {
+					t.Errorf("the cache holds %q", got)
+				}
+			})
+			t.Run("then a build from source", func(t *testing.T) {
+				t.Parallel()
+				w := newWorld(t, shell, "curl", "shasum", "go")
+				source(w)
+				w.stall()
+				res := w.run("", "mcp")
+				if res.code != 0 || res.stdout != "built from source [mcp]\n" {
+					t.Errorf("exit %d, stdout %q, stderr %q", res.code, res.stdout, res.stderr)
+				}
+				if res.elapsed > 30*time.Second {
+					t.Errorf("the tool server started after %v, over the 30 seconds Claude Code waits", res.elapsed)
+				}
+			})
+		})
+	}
+}
+
+// TestLauncherWgetNeedsSleep: without sleep there is no watchdog to keep
+// wget to its 20 seconds, so the launcher does not start wget at all.
+func TestLauncherWgetNeedsSleep(t *testing.T) {
+	t.Parallel()
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "shasum")
+			ran := filepath.Join(t.TempDir(), "wget ran")
+			w.fakeTool("wget", ": >'"+ran+"'")
+			w.wantInactive(w.run("", "hook"), "there is no sleep to stop wget after 20 seconds", "Go is not installed")
+			if _, err := os.Stat(ran); err == nil {
+				t.Error("the launcher ran wget with no sleep for its watchdog")
+			}
+		})
+	}
+}
+
+// TestLauncherStopsAtASignal is #67: a signal to the launcher alone, not
+// to its process group, as when Claude Code gives up on the tool server,
+// stops it at once, with its download, and leaves no partial file.
+func TestLauncherStopsAtASignal(t *testing.T) {
+	t.Parallel()
+	// stop starts the launcher, waits for its partial file and for ready,
+	// if not nil, and signals it.
+	stop := func(t *testing.T, w *world, sig syscall.Signal, ready func()) {
+		t.Helper()
+		cmd := w.command("", "mcp")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		w.waitForPart()
+		if ready != nil {
+			ready()
+		}
+		start := time.Now()
+		if err := cmd.Process.Signal(sig); err != nil {
+			t.Fatal(err)
+		}
+		_ = cmd.Wait()
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("the launcher stopped %v after the signal", d)
+		}
+		if got := w.cached(); len(got) != 0 {
+			t.Errorf("the cache holds %q after the launcher stopped", got)
+		}
+	}
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT} {
+				t.Run(sig.String(), func(t *testing.T) {
+					t.Parallel()
+					// A shell cannot trap a signal ignored when it started, as
+					// SIGINT is in a job started in the background.
+					if signal.Ignored(sig) {
+						t.Skipf("%v is ignored in this process, and so in the launcher", sig)
+					}
+					w := newWorld(t, shell, "curl", "shasum")
+					ended := w.stall()
+					stop(t, w, sig, nil)
+					wantEnded(t, ended)
+				})
+			}
+			t.Run("wget and its watchdog", func(t *testing.T) {
+				t.Parallel()
+				w := newWorld(t, shell, "shasum")
+				pids := w.recordPIDs()
+				// The watchdog's sleep may start after wget's partial file.
+				started := func() {
+					for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+						if data, _ := os.ReadFile(pids); len(strings.Fields(string(data))) == 2 {
+							return
+						}
+					}
+					t.Fatal("wget and the watchdog's sleep did not both start")
+				}
+				stop(t, w, syscall.SIGTERM, started)
+				wantGone(t, pids, 2)
+			})
+		})
+	}
+}
+
+// TestLauncherRemovesALeftPartialFile is #67: a launcher killed outright
+// cannot remove its partial file, and its curl goes on to finish it. The
+// launchers that follow remove such a file once nothing has written to it
+// for over a minute, on the fast path too, and leave a newer one, which
+// may be another launcher's download in progress.
+func TestLauncherRemovesALeftPartialFile(t *testing.T) {
+	t.Parallel()
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "curl", "shasum")
+			release := make(chan struct{})
+			w.setServe(func(rw http.ResponseWriter, r *http.Request) {
+				rw.Header().Set("Content-Length", fmt.Sprint(len(fakeProgram)))
+				_, _ = rw.Write([]byte(fakeProgram[:10]))
+				rw.(http.Flusher).Flush()
+				select {
+				case <-release:
+					_, _ = rw.Write([]byte(fakeProgram[10:]))
+				case <-r.Context().Done():
+				}
+			})
+			cmd := w.command("", "mcp")
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			left := w.waitForPart()
+			if err := cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			_ = cmd.Wait()
+			close(release)
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if data, _ := os.ReadFile(left); string(data) == fakeProgram {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("curl did not finish the partial file of the launcher it outlived")
+				}
+			}
+
+			age := func(path string) {
+				t.Helper()
+				then := time.Now().Add(-3 * time.Minute)
+				if err := os.Chtimes(path, then, then); err != nil {
+					t.Fatal(err)
+				}
+			}
+			age(left)
+			newer := filepath.Join(w.cacheDir(), ".part.1")
+			if err := os.WriteFile(newer, []byte("in progress"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			w.setServe(w.release(fakeProgram))
+			w.wantRan(w.run("", "hook"), "", "hook")
+			if got := w.cached(); !slices.Equal(got, []string{".part.1", hostAsset}) {
+				t.Errorf("after a download, the cache holds %q, want the newer partial file and the program", got)
+			}
+			age(newer)
+			w.wantRan(w.run("", "hook"), "", "hook")
+			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+				t.Errorf("after a run from the cache, it holds %q, want only the program", got)
 			}
 		})
 	}
