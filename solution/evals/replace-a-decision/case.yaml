@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: replace-a-decision
+description: Job 5. A new decision that contradicts an old one replaces it, and the old one ends with a pointer to the new.
+tags: [job5]
+context:
+  scaffold_script: seed.sh

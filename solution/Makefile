@@ -36,7 +36,7 @@ SHA256 := $(if $(shell command -v sha256sum 2>/dev/null),sha256sum,shasum -a 256
 # How long each fuzz target runs in make fuzz.
 FUZZTIME ?= 20s
 
-.PHONY: build cross checksums test lint fmt-check vet golangci-lint staticcheck govulncheck fuzz e2e record-payloads release-prep release-verify clean
+.PHONY: build cross checksums test lint fmt-check vet golangci-lint staticcheck govulncheck fuzz e2e evals record-payloads release-prep release-verify clean
 
 build:
 	CGO_ENABLED=0 $(GO) build $(BUILD_FLAGS) -o $(DIST)/$(BINARY) ./cmd/$(BINARY)
@@ -122,6 +122,16 @@ fuzz:
 # Runs real Claude Code sessions: needs a Claude login and makes model calls.
 e2e:
 	$(GO) test -tags e2e -count=1 -timeout 60m -v ./e2e/...
+
+# Runs the cases in evals/ with claude plugin eval, each with the plugin and
+# without it, and reports both scores. Needs a Claude login and makes model
+# calls. Each case's seed.sh builds its project, and the plugin's own tool
+# server runs. EVAL_FLAGS adds flags, such as --model sonnet or --runs 1.
+# The report stays local; the results go to evals/results/.
+evals:
+	claude plugin eval . --scaffold --trust-plugin --mocks off \
+		--allow-tools Edit Write Bash 'mcp__plugin_continual-learning_learnings__*' \
+		--no-publish $(EVAL_FLAGS)
 
 # Records the hook events of real Claude Code sessions into
 # internal/hook/testdata/payloads, then checks them: needs a Claude login and

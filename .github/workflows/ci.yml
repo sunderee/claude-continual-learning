@@ -147,15 +147,12 @@ jobs:
           status=0
           ./check > "$out" 2>&1 || status=$?
           cat "$out"
-          # README.md stays the challenge brief until #49 replaces it, so this one
-          # FAIL is expected until then. Any other FAIL or WARN fails the job.
-          readme='  FAIL  README.md: still the challenge brief'
-          unexpected="$(grep -E '^  (FAIL|WARN)  ' "$out" | grep -vF "$readme" || true)"
-          if [ -n "$unexpected" ]; then
-            echo "::error::./check reported a FAIL or WARN other than the README"
+          # Any FAIL or WARN fails the job, and so does a failing exit.
+          if grep -qE '^  (FAIL|WARN)  ' "$out"; then
+            echo "::error::./check reported a FAIL or WARN"
             exit 1
           fi
-          if [ "$status" -ne 0 ] && ! grep -qF "$readme" "$out"; then
-            echo "::error::./check exited with $status without a FAIL line"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::./check exited with $status"
             exit 1
           fi
