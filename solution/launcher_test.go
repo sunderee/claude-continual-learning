@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -452,7 +453,11 @@ func TestLauncherTools(t *testing.T) {
 			for _, shell := range shells(t) {
 				t.Run(filepath.Base(shell), func(t *testing.T) {
 					t.Parallel()
-					w := newWorld(t, shell, append(tools, "sleep")...)
+					world := tools
+					if tools[0] == "wget" {
+						world = append(slices.Clone(tools), "sleep") // for wget's watchdog
+					}
+					w := newWorld(t, shell, world...)
 					w.wantRan(w.run("", "hook"), "", "hook")
 				})
 			}
@@ -978,6 +983,24 @@ func TestLauncherCapsTheDownload(t *testing.T) {
 	}
 }
 
+// TestLauncherWgetNeedsSleep: without sleep there is no watchdog to keep
+// wget to its 20 seconds, so the launcher does not start wget at all.
+func TestLauncherWgetNeedsSleep(t *testing.T) {
+	t.Parallel()
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "shasum")
+			ran := filepath.Join(t.TempDir(), "wget ran")
+			w.fakeTool("wget", ": >'"+ran+"'")
+			w.wantInactive(w.run("", "hook"), "there is no sleep to stop wget after 20 seconds", "Go is not installed")
+			if _, err := os.Stat(ran); err == nil {
+				t.Error("the launcher ran wget with no sleep for its watchdog")
+			}
+		})
+	}
+}
+
 // TestLauncherStopsAtASignal is #67: a signal to the launcher alone, not
 // to its process group, as when Claude Code gives up on the tool server,
 // stops it at once, with its download, and leaves no partial file.
@@ -1013,6 +1036,11 @@ func TestLauncherStopsAtASignal(t *testing.T) {
 			for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT} {
 				t.Run(sig.String(), func(t *testing.T) {
 					t.Parallel()
+					// A shell cannot trap a signal ignored when it started, as
+					// SIGINT is in a job started in the background.
+					if signal.Ignored(sig) {
+						t.Skipf("%v is ignored in this process, and so in the launcher", sig)
+					}
 					w := newWorld(t, shell, "curl", "shasum")
 					ended := w.stall()
 					stop(t, w, sig, nil)
@@ -1042,7 +1070,7 @@ func TestLauncherStopsAtASignal(t *testing.T) {
 // TestLauncherRemovesALeftPartialFile is #67: a launcher killed outright
 // cannot remove its partial file, and its curl goes on to finish it. The
 // launchers that follow remove such a file once nothing has written to it
-// for a few minutes, on the fast path too, and leave a newer one, which
+// for over a minute, on the fast path too, and leave a newer one, which
 // may be another launcher's download in progress.
 func TestLauncherRemovesALeftPartialFile(t *testing.T) {
 	t.Parallel()

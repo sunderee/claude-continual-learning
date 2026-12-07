@@ -184,6 +184,10 @@ download() {
 		curl -fsSL --connect-timeout 10 --max-time 20 -o "$tmp" "$url" >/dev/null 2>&1 &
 		child=$!
 	elif command -v wget >/dev/null 2>&1; then
+		if ! command -v sleep >/dev/null 2>&1; then
+			why='there is no sleep to stop wget after 20 seconds'
+			return 1
+		fi
 		wget -q -T 10 -O "$tmp" "$url" >/dev/null 2>&1 &
 		child=$!
 		(
