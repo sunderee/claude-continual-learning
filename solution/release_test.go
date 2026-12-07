@@ -548,21 +548,21 @@ func TestWorkflowsPinActions(t *testing.T) {
 	}
 }
 
-// TestCIRunners: only the macOS entry of the go job may leave GitHub's
-// runners, for the self-hosted runner whose label the repository variable
-// MACOS_RUNNER holds, and setup-go's cache is off exactly there. Every other
-// job runs on GitHub's ubuntu-latest: ./check installs Claude Code globally,
-// and must never do that on someone's machine. docs/technical-spec.md, "CI
-// and releases".
+// TestCIRunners: every job runs on GitHub's runners, the go job on the two
+// images of its matrix and every other job on ubuntu-latest. No workflow
+// reads a repository variable or names a self-hosted runner, so no setting
+// can send a job to someone's machine: the repository is public, and
+// anyone's pull request runs CI. ./check also installs Claude Code
+// globally. docs/technical-spec.md, "CI and releases".
 func TestCIRunners(t *testing.T) {
 	t.Parallel()
 	const (
-		macOS   = "    runs-on: ${{ matrix.os == 'macos-latest' && vars.MACOS_RUNNER || matrix.os }}"
-		github  = "    runs-on: ubuntu-latest"
-		noCache = "          cache: ${{ !(matrix.os == 'macos-latest' && vars.MACOS_RUNNER) }}"
+		matrix = "        os: [ubuntu-latest, macos-latest]"
+		goJob  = "    runs-on: ${{ matrix.os }}"
+		github = "    runs-on: ubuntu-latest"
 	)
 	for file, want := range map[string]map[string]int{
-		"ci.yml":      {macOS: 1, github: 2, noCache: 1},
+		"ci.yml":      {matrix: 1, goJob: 1, github: 2},
 		"release.yml": {github: 1},
 	} {
 		data, err := os.ReadFile(filepath.Join(workflowsDir, file))
@@ -575,8 +575,11 @@ func TestCIRunners(t *testing.T) {
 			if strings.HasPrefix(strings.TrimSpace(line), "#") {
 				continue
 			}
-			if strings.Contains(line, "runs-on:") || strings.Contains(line, "MACOS_RUNNER") {
-				got[line]++
+			for _, word := range []string{"runs-on:", "os: [", "vars.", "self-hosted"} {
+				if strings.Contains(line, word) {
+					got[line]++
+					break
+				}
 			}
 		}
 		for line, n := range got {

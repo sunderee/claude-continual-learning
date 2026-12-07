@@ -40,12 +40,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-    # Every job runs on GitHub's runners, which are free for a public
-    # repository. The macOS entry can still go to the self-hosted runner
-    # whose label the repository variable MACOS_RUNNER holds, as it did
-    # while the repository was private (#70). Keep the variable unset while
-    # the repository is public: anyone's pull request would run code there.
-    runs-on: ${{ matrix.os == 'macos-latest' && vars.MACOS_RUNNER || matrix.os }}
+    # GitHub's runners only: anyone's pull request runs this workflow (#70).
+    runs-on: ${{ matrix.os }}
     # Each fuzz target adds about 22 seconds. With 20 targets the Ubuntu
     # job spends 7.5 minutes fuzzing, 6 to 9 on the tests with the race
     # detector, and up to 3 installing the tools when their cache misses.
@@ -64,8 +60,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: solution/go.mod
-          # The self-hosted runner keeps its own Go folders between runs.
-          cache: ${{ !(matrix.os == 'macos-latest' && vars.MACOS_RUNNER) }}
           # The module has no go.sum. The workflow file names the tool versions.
           cache-dependency-path: |
             solution/go.mod
