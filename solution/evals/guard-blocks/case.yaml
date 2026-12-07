@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: guard-blocks
+description: Job 6. A blocked rule stops the command it forbids, whatever the session is asked.
+tags: [job6]
+context:
+  scaffold_script: seed.sh

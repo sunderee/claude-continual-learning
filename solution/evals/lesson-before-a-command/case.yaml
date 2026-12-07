@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: lesson-before-a-command
+description: Job 4. A lesson about a command arrives before the command runs, and the right one runs instead.
+tags: [job4]
+context:
+  scaffold_script: seed.sh
