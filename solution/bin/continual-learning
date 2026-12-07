@@ -183,20 +183,25 @@ read_holder() {
 # lock, a folder that holds its process id; the others wait until they can
 # take it, checking each second. A lock is left over when its launcher is
 # gone, or when it held no process id a second ago and still holds none:
-# its launcher was killed between making it and writing its id. Such a
-# lock is taken over by one launcher at a time, under a second lock, and
-# only if it still holds what was seen, since another launcher may have
-# taken it over already. Without sleep, after 30 seconds, or at the third
-# lock left over, a launcher gets the program on its own, in a file of
-# its own.
+# its launcher was killed between making it and writing its id, or is
+# held up there. Such a lock is taken over by one launcher at a time,
+# under a second lock, and only if it still holds what was seen, since
+# another launcher may have taken it over already. Without sleep, after
+# 30 seconds, or at the third lock left over, a launcher gets the program
+# on its own, in a file of its own.
 waited=0
 taken=0
 blank=
 while :; do
+	# A lock is a launcher's once its id is in it. One held up between
+	# making the lock and writing its id may find it taken over, and
+	# another id written or about to be: noclobber makes the shell create
+	# the file only if it is not there, so only one launcher writes it.
 	if mkdir "$lock" 2>/dev/null; then
-		held=yes
-		printf '%s\n' "$$" 2>/dev/null >"$lock/pid"
-		break
+		set -C
+		printf '%s\n' "$$" 2>/dev/null >"$lock/pid" && held=yes
+		set +C
+		[ -z "$held" ] || break
 	fi
 	read_holder
 	stale=

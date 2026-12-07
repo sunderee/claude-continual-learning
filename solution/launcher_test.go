@@ -759,7 +759,16 @@ func TestLauncherWaitsAfterAFailure(t *testing.T) {
 				t.Errorf("%d requests, want 1: nine minutes is too soon to try again", n)
 			}
 
-			// After ten minutes it tries again, and this time it works.
+			// After ten minutes it tries again. When that fails too, the
+			// note is renewed, and the next call does not try.
+			age(11 * time.Minute)
+			w.wantInactive(w.run("", "hook"))
+			w.wantInactive(w.run("", "hook"))
+			if n := w.requestCount(); n != 2 {
+				t.Errorf("%d requests, want 2: a failure after ten minutes should renew the note", n)
+			}
+
+			// After ten more minutes it tries again, and this time it works.
 			age(11 * time.Minute)
 			w.setServe(w.release(fakeProgram))
 			w.wantRan(w.run("", "hook"), "", "hook")
@@ -1466,6 +1475,68 @@ func TestLauncherTakesOverALockWithoutAPid(t *testing.T) {
 			}
 			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
 				t.Errorf("the cache holds %q, want only the program", got)
+			}
+		})
+	}
+}
+
+// TestLauncherWaitsForASlowLauncher (#95): a launcher held up between
+// making the lock and writing its process id, as one can be on a busy
+// machine, may find the lock taken over by then, as left over. It then
+// leaves the lock to the launcher that took it, and waits like the
+// others, so the program is still downloaded once.
+func TestLauncherWaitsForASlowLauncher(t *testing.T) {
+	t.Parallel()
+	mkdir, err := exec.LookPath("mkdir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shell := range shells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, shell, "curl", "shasum", "sleep")
+			// The download takes 3 seconds, so that a launcher that
+			// takes the lock over, after about a second, still
+			// downloads when the held-up one goes on.
+			w.setServe(func(rw http.ResponseWriter, r *http.Request) {
+				select {
+				case <-time.After(3 * time.Second):
+					w.release(fakeProgram)(rw, r)
+				case <-r.Context().Done():
+				}
+			})
+			// The first launcher to make the lock is held up for 2
+			// seconds before it can write its id.
+			slow := filepath.Join(w.tools, "slow")
+			w.fakeTool("mkdir", fmt.Sprintf(`'%[1]s' "$@" || exit
+case $1 in
+*/.lock)
+	if [ ! -e '%[2]s' ]; then
+		: >'%[2]s'
+		'%[3]s' 2
+	fi ;;
+esac`, mkdir, slow, sleep))
+			results := make([]launched, 4)
+			var wg sync.WaitGroup
+			for i := range results {
+				wg.Go(func() { results[i] = w.run("", "hook") })
+			}
+			wg.Wait()
+			for _, res := range results {
+				w.wantRan(res, "", "hook")
+			}
+			if _, err := os.Stat(slow); err != nil {
+				t.Errorf("no launcher was held up: %v", err)
+			}
+			if got := w.requested(); len(got) != 1 {
+				t.Errorf("the launchers downloaded %d times, want once: %q", len(got), got)
+			}
+			if got := w.cached(); !slices.Equal(got, []string{hostAsset}) {
+				t.Errorf("the cache holds %q, want only %s", got, hostAsset)
 			}
 		})
 	}
