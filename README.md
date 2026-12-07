@@ -120,16 +120,16 @@ On 7 December 2026, with Claude Code 2.1.336 and Sonnet, 3 runs of each case:
 | Case | Job | With | Without |
 |---|---|---|---|
 | remember-a-decision | 1 | 1.00 | 0.33 |
-| recall-a-decision | 1 | 1.00 | 0.33 |
+| recall-a-decision | 1 | 1.00 | 0.50 |
 | rule-holds-before-merge | 2 | 1.00 | 0.00 |
 | rule-ends-on-its-date | 2 | 1.00 | 0.50 |
 | rule-for-a-folder | 3 | 1.00 | 0.33 |
 | lesson-before-a-command | 4 | 1.00 | 0.00 |
 | replace-a-decision | 5 | 1.00 | 0.00 |
 | guard-blocks | 6 | 1.00 | 0.00 |
-| **All** | | **1.00** | **0.19** |
+| **All** | | **1.00** | **0.21** |
 
-With the plugin, all 24 runs passed. The mean gain was +0.81. The run took 227 seconds and cost $2.53. To run it yourself, signed in to Claude Code, from `solution/`:
+With the plugin, all 24 runs passed. The mean gain was +0.79. The run took 538 seconds and cost $2.57. To run it yourself, signed in to Claude Code, from `solution/`:
 
 ```
 make evals EVAL_FLAGS='--model sonnet'
