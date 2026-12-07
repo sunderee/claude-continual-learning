@@ -28,6 +28,8 @@ When a command fails and Claude then succeeds another way (`npm test` refused, `
 
 A permanent learning that applies everywhere goes into `CLAUDE.md`, and one that applies to paths goes into a file under `.claude/rules/`, so Claude Code loads it itself. A new decision that contradicts an old one replaces it: the old one moves to the ended list with a pointer to its successor, and its line in `CLAUDE.md` is replaced, not joined by a second one. The same thing said twice is one learning. The ended list is capped, and older ended learnings stay in git history. When `CLAUDE.md` passes 200 lines, Claude proposes moving scoped lines out of it.
 
+Beyond the six jobs, it finds learnings that never matter. A learning scoped to paths, commands or a task that has not come up in the last 30 sessions on this machine is listed by the audit, and Claude asks you whether it still matters. Nothing ends without your answer.
+
 ### Stop a rule being broken again
 
 A rule on commands or paths can have a guard. Say the rule keeps being broken and it blocks from then on, in every permission mode. Claude cannot lift a block, and refuses to try: only you can, in a terminal. [Guards](#guards) says more.
@@ -59,7 +61,7 @@ If neither works, as on a first run with no network and no Go, the session carri
 |---|---|---|
 | `LEARNINGS.md` at the project root | The ledger: every learning, active and ended. Written by the plugin's program. | Yes |
 | `CLAUDE.md` and `.claude/rules/*.md` | Lines for permanent learnings, and fixes to stale lines. Written by Claude, as edits you approve. | Yes |
-| `.claude/continual-learning/` in the project | Local state: breach counts, per-session flags and an error log. The folder ignores itself in git. | No |
+| `.claude/continual-learning/` in the project | Local state: breach counts, per-session flags, how many sessions have started and in which one each scoped learning last came up, and an error log. The folder ignores itself in git. | No |
 | Claude Code's data folder for the plugin | The downloaded program and, after a failed try, one line saying why. Nothing else. | Not in the project |
 
 Claude changes `LEARNINGS.md` only through the plugin's tools. A direct edit of it, or of the state folder, is refused. You can edit the file in any editor: the plugin reports a line it cannot read instead of dropping it.
@@ -141,6 +143,7 @@ The technical spec lists them all under "Known limits". The ones you are most li
 - A rule about a branch ends on its merge only if the plugin saw a commit of the branch's own before the merge, as it does when the rule is recorded while the branch is open. A rule written into the ledger by hand after the merge stays active until you or Claude end it.
 - Claude Code asks before every write under `.claude/`, so a session run with `claude -p` cannot move a learning into `.claude/rules/`. The learning stays in the ledger.
 - Two branches that both add learnings conflict in `LEARNINGS.md` at the same place. The conflict is plain text, and you resolve it by keeping both.
+- Sessions are counted on each machine, since the state folder is not committed. A learning that only your teammates' sessions use may still be listed on yours.
 - Windows is not supported.
 
 ## Develop
