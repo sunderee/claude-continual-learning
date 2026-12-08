@@ -96,7 +96,18 @@ A rule gets a guard when you ask for one. Say "guard that rule", and it gets a r
 
 Without a guard, a rule on commands still stops the first matching command of each session with the rule as the reason. The next one runs.
 
-Guards match text, not what a command does when it runs. They catch common variants such as `cd app && npm install`, `env CI=1 npm install` and `sudo npm install`. They miss a command built at run time, an alias, a command run from a script file or a `package.json` script, and a file written by a shell command rather than by Edit or Write. The shapes caught and missed are listed in `solution/internal/scope/testdata/caught.txtar` and `missed.txtar`, and the tests read both. Guards stop an agent's mistakes. They are not a security boundary.
+Guards match text, not what a command does when it runs. They catch common variants such as `cd app && npm install`, `env CI=1 npm install`, `sudo npm install` and `sh -c 'npm install'`. They miss:
+
+- a command whose name or subcommand is in a variable or made at run time, as in `$(echo npm) install`, or whose name is in other capitals;
+- an option before the subcommand, as in `npm --prefix app install`, and a short form such as `npm i`, which you can add to the rule's patterns;
+- a command run through `xargs`, `find -exec`, `watch`, `npx` or a package-manager shim such as `corepack`;
+- a command run from a script, a script fed to a shell, a `make` target, a `package.json` script, an alias or a shell function;
+- a file written by a shell command rather than by Edit or Write;
+- a shell tool of another plugin, since only Bash and the file tools are checked.
+
+The refusals that keep Claude from changing the ledger or the state folder, and from running `end` and `unblock`, match text the same way. A script, an inline program that builds the file's name, `git stash`, `git reset --hard`, or a copy of the program under another name gets past them.
+
+`solution/cmd/continual-learning/testdata/guards.txtar` lists tool calls that are blocked and tool calls that are not, each with the reason. `solution/internal/scope/testdata/caught.txtar` and `missed.txtar` list the shapes of a shell line that a pattern catches and misses. The tests read all three, so the lists stay true. Guards stop an agent's mistakes. They are not a security boundary.
 
 ## Secrets
 
