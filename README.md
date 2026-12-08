@@ -42,7 +42,7 @@ Every write is checked first, and one that holds a secret is refused whole, with
 
 The plugin is not in Anthropic's plugin directory or any other official listing. It installs only from this GitHub repository, which is also a plugin marketplace of its own, named `sunderee`. A marketplace is Claude Code's name for any list of plugins, and this one lists just this plugin.
 
-You need macOS or Linux, on amd64 or arm64, and Claude Code; it was tested with Claude Code 2.1.336. To download its program, the first run also needs `curl` or `wget`, and `sha256sum` or `shasum`. In Claude Code:
+You need macOS or Linux, on amd64 or arm64, Claude Code and git, which Claude Code uses to clone this repository. It was tested with Claude Code 2.1.336. To download its program, the first run also needs `curl` or `wget`, and `sha256sum` or `shasum`. In Claude Code:
 
 ```
 /plugin marketplace add sunderee/claude-continual-learning
@@ -66,7 +66,7 @@ If neither works, as on a first run with no network and no Go, the session carri
 | `LEARNINGS.md` at the project root | The ledger: every learning, active and ended. Written by the plugin's program. | Yes |
 | `CLAUDE.md` and `.claude/rules/*.md` | Lines for permanent learnings, and fixes to stale lines. Written by Claude with its file tools, so Claude Code asks first unless you accept edits. | Yes |
 | `.claude/continual-learning/` in the project | Local state: how often each learning was given to Claude and how often each guard caught a breach, per-session flags, how many sessions have started and in which one each scoped learning last came up, when each check last ran, the last commit seen of each branch a rule waits on, and an error log. The folder ignores itself in git. | No |
-| Claude Code's data folder for the plugin, `~/.claude/plugins/data/continual-learning-sunderee/` for an install with `/plugin install`, or `.cache/` in the plugin folder for a command run from a terminal | The downloaded program and, after a failed try, one line saying why. Nothing else. | Not in the project |
+| Claude Code's data folder for the plugin, `~/.claude/plugins/data/continual-learning-sunderee/` for a plugin installed as above, from Claude Code or a terminal, or `.cache/` in the plugin folder for a command run from a terminal | The downloaded program and, after a failed try, one line saying why. Nothing else. | Not in the project |
 
 Claude changes `LEARNINGS.md` only through the plugin's tools. A direct edit of it, or of the state folder, is refused. You can edit the file in any editor: the plugin reports a line it cannot read instead of dropping it.
 
@@ -86,13 +86,13 @@ continual-learning doctor            check the ledger, the instruction files, gi
 
 An id is `L-` and six letters and digits, such as `L-k7q2m9`, and `list` shows them.
 
-`continual-learning` here is the script in the plugin's `bin/` folder. For an install with `/plugin install`, that is `~/.claude/plugins/cache/sunderee/continual-learning/<version>/bin/continual-learning`, or under `$CLAUDE_CONFIG_DIR` if you set it, where `<version>` is the installed version, such as `1.0.0`: `ls` the folder above it to see yours. For `--plugin-dir`, it is `bin/continual-learning` in the folder you gave. Claude Code passes the script its own data folder, and a terminal does not, so the first command you run keeps its own copy of the program in `.cache/` inside the plugin folder, downloaded or built just as above.
+`continual-learning` here is the script in the plugin's `bin/` folder. For a plugin installed as above, from Claude Code or a terminal, that is `~/.claude/plugins/cache/sunderee/continual-learning/<version>/bin/continual-learning`, or under `$CLAUDE_CONFIG_DIR` if you set it, where `<version>` is the installed version, such as `1.0.0`: `ls` the folder above it to see yours. For `--plugin-dir`, it is `bin/continual-learning` in the folder you gave. Claude Code passes the script its own data folder, and a terminal does not, so the first command you run keeps its own copy of the program in `.cache/` inside the plugin folder, downloaded or built just as above.
 
 Claude cannot run these two, `end` and `unblock`, in its shell. It has a tool of its own to end a learning whose condition is met or that you say no longer applies, and that tool refuses a blocked one.
 
 ## Remove
 
-From a terminal, run `claude plugin uninstall continual-learning@sunderee`, with the same `--scope` if you installed it with one. Claude Code removes the plugin and its data folder, the downloaded program included, and from your next session nothing reminds or blocks. `claude plugin marketplace remove sunderee` then deletes Claude Code's clone of this repository. What the plugin left in your projects stays, and is yours to keep or delete: `LEARNINGS.md`, its lines in `CLAUDE.md` and `.claude/rules/`, and the state folder `.claude/continual-learning/`.
+From a terminal, run `claude plugin uninstall continual-learning@sunderee`, with the same `--scope` if you installed it with one. Claude Code removes the plugin and its data folder, the downloaded program included, and from your next session nothing reminds or blocks. `claude plugin marketplace remove sunderee` then deletes Claude Code's clone of this repository. Removing the marketplace uninstalls the plugin too, so do it only once no project of yours needs the plugin. What the plugin left in your projects stays, and is yours to keep or delete: `LEARNINGS.md`, its lines in `CLAUDE.md` and `.claude/rules/`, and the state folder `.claude/continual-learning/`.
 
 ## Guards
 
