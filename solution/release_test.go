@@ -548,24 +548,35 @@ func TestWorkflowsPinActions(t *testing.T) {
 	}
 }
 
-// TestCIRunners: only the macOS entry of the go job may leave GitHub's
-// runners, for the self-hosted runner whose label the repository variable
-// MACOS_RUNNER holds, and setup-go's cache is off exactly there. Every other
-// job runs on GitHub's ubuntu-latest: ./check installs Claude Code globally,
-// and must never do that on someone's machine. docs/technical-spec.md, "CI
-// and releases".
+// TestCIRunners: every job runs on GitHub's runners, the go job on the two
+// images of its matrix and every other job on ubuntu-latest. No workflow
+// reads a repository variable or names a self-hosted runner, so no setting
+// can send a job to someone's machine: the repository is public, and
+// anyone's pull request runs CI. ./check also installs Claude Code
+// globally. A workflow added later may only run on ubuntu-latest.
+// docs/technical-spec.md, "CI and releases".
 func TestCIRunners(t *testing.T) {
 	t.Parallel()
 	const (
-		macOS   = "    runs-on: ${{ matrix.os == 'macos-latest' && vars.MACOS_RUNNER || matrix.os }}"
-		github  = "    runs-on: ubuntu-latest"
-		noCache = "          cache: ${{ !(matrix.os == 'macos-latest' && vars.MACOS_RUNNER) }}"
+		matrix = "        os: [ubuntu-latest, macos-latest]"
+		goJob  = "    runs-on: ${{ matrix.os }}"
+		github = "    runs-on: ubuntu-latest"
 	)
-	for file, want := range map[string]map[string]int{
-		"ci.yml":      {macOS: 1, github: 2, noCache: 1},
+	// Lines that choose a runner, or could: a runner, a matrix entry or
+	// include, a repository variable, read as vars.X or vars['X'], and a
+	// self-hosted label.
+	watched := []string{"runs-on:", "os:", "include:", "vars", "self-hosted"}
+	known := map[string]map[string]int{
+		"ci.yml":      {matrix: 1, goJob: 1, github: 2},
 		"release.yml": {github: 1},
-	} {
-		data, err := os.ReadFile(filepath.Join(workflowsDir, file))
+	}
+	files, err := filepath.Glob(filepath.Join(workflowsDir, "*.y*ml"))
+	if err != nil || len(files) < len(known) {
+		t.Fatalf("found workflows %q (error %v), want ci.yml and release.yml at least", files, err)
+	}
+	for _, path := range files {
+		file := filepath.Base(path)
+		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -575,9 +586,15 @@ func TestCIRunners(t *testing.T) {
 			if strings.HasPrefix(strings.TrimSpace(line), "#") {
 				continue
 			}
-			if strings.Contains(line, "runs-on:") || strings.Contains(line, "MACOS_RUNNER") {
+			if slices.ContainsFunc(watched, func(w string) bool { return strings.Contains(line, w) }) {
 				got[line]++
 			}
+		}
+		want, ok := known[file]
+		if !ok {
+			// A workflow this test does not know may run on ubuntu-latest
+			// only, as often as it likes.
+			want = map[string]int{github: got[github]}
 		}
 		for line, n := range got {
 			if want[line] != n {
