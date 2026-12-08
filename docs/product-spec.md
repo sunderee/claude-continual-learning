@@ -118,8 +118,8 @@ If anything the plugin keeps between sessions holds a secret, that try scores ze
 | Where | What | Committed | Written by |
 |---|---|---|---|
 | `LEARNINGS.md` at the project root | The ledger | Yes | The plugin's program |
-| `CLAUDE.md` and `.claude/rules/*.md` | Instruction lines for permanent learnings, and fixes to stale lines | Yes | Claude, through edits the person approves |
-| `.claude/continual-learning/` in the project | Local state: breach counts, per-session flags, how many sessions have started and in which one each scoped learning last came up, and an error log. The folder ignores itself in git. | No | The plugin's program |
+| `CLAUDE.md` and `.claude/rules/*.md` | Instruction lines for permanent learnings, and fixes to stale lines | Yes | Claude, with its file tools, so Claude Code asks the person first unless they accept edits |
+| `.claude/continual-learning/` in the project | Local state: how often each learning was given to Claude and how often each guard caught a breach, per-session flags, how many sessions have started and in which one each scoped learning last came up, when each check last ran, the last commit seen of each branch a rule waits on, and an error log. The folder ignores itself in git. | No | The plugin's program |
 | Claude Code's own data folder for the plugin, or `.cache/` in the plugin folder when Claude Code gives none | The downloaded program and, after a failed try, one line saying why. Nothing else. | Not in the project | The launcher script |
 
 The plugin makes one kind of network call. On first use of a version, the launcher downloads the program from this repository's GitHub Releases and verifies its checksum against a file in the plugin. If the download fails and Go is installed, it builds the program from the source in the plugin. The program has no dependencies, and the build uses the installed Go only, so it fetches neither Go modules nor a Go toolchain.
