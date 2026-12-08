@@ -4,7 +4,7 @@ The script for a screen recording of at most three minutes (#51). It shows each 
 
 ## Before you record
 
-1. Install the plugin from the marketplace, as the README's Install section says.
+1. Install the plugin from this GitHub repository, as the README's Install section says.
 2. Make the project in a new folder: `sh demo/setup.sh ../invoice-desk`. Start each session in that folder.
 3. The project starts with one learning, Ana's rule about `src/legacy/`, from October, and its state folder starts at 40 sessions, with Ana's rule last used in session 4. Each scene's session adds one. That is what a project looks like after a few weeks with the plugin, and it is what the last scene needs. The counts are written by the setup script, not earned, so scene 8 shows a note that says so.
 4. Record in one take per scene and cut the waits. Claude's answers vary in wording; what each scene shows does not.
